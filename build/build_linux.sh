@@ -23,7 +23,7 @@ echo "[1/3] Building Python wheel into release/..."
 "${PYTHON_BIN}" -m pip wheel --no-deps --wheel-dir "${RELEASE_DIR}" .
 
 if [[ "${WHEEL_ONLY}" == "false" ]]; then
-    echo "[2/3] Building standalone app via PyInstaller into release/..."
+    echo "[2/3] Building single-file NeuroViewDICOM executable via PyInstaller into release/..."
     if ! "${PYTHON_BIN}" -m PyInstaller --version >/dev/null 2>&1; then
         echo "PyInstaller not installed. Install with: pip install -e '.[build]'"
         exit 1
@@ -32,7 +32,7 @@ if [[ "${WHEEL_ONLY}" == "false" ]]; then
         --workpath "${WORK_DIR}" \
         --distpath "${RELEASE_DIR}" \
         "${SCRIPT_DIR}/neuroview.spec"
-    echo "[3/3] Standalone bundle ready at: ${RELEASE_DIR}/NeuroViewDICOM/"
+    echo "[3/3] Single-file executable ready at: ${RELEASE_DIR}/NeuroViewDICOM"
 else
     echo "[2/3] Skipped PyInstaller (--wheel-only)."
 fi

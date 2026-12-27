@@ -55,7 +55,7 @@ jobs:
           path: release_dist/*
 
   build-windows:
-    name: Build Windows x64 Standalone (.exe)
+    name: Build Direct Windows x64 Single-File (.exe)
     needs: test
     runs-on: windows-latest
     steps:
@@ -67,19 +67,20 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[build]"
-      - name: Package Windows executable
+      - name: Package single-file NeuroViewDICOM.exe
         shell: pwsh
         run: |
           $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
           pyinstaller --noconfirm --workpath build/work --distpath release_win build/neuroview.spec
-          Compress-Archive -Path "release_win/NeuroViewDICOM" -DestinationPath "NeuroViewDICOM-$tag-windows-x64.zip"
+          Copy-Item "release_win/NeuroViewDICOM.exe" "NeuroViewDICOM-$tag-windows-x64.exe"
+          Get-Item "NeuroViewDICOM-$tag-windows-x64.exe" | Select-Object Name, Length
       - uses: actions/upload-artifact@v4
         with:
-          name: windows-bundle
-          path: NeuroViewDICOM-*-windows-x64.zip
+          name: windows-exe
+          path: NeuroViewDICOM-*-windows-x64.exe
 
   build-linux:
-    name: Build Linux x64 Standalone
+    name: Build Direct Linux x64 Single-File Executable
     needs: test
     runs-on: ubuntu-latest
     steps:
@@ -91,15 +92,17 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[build]"
-      - name: Package Linux standalone bundle
+      - name: Package single-file Linux executable
         run: |
           TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
           pyinstaller --noconfirm --workpath build/work --distpath release_linux build/neuroview.spec
-          tar -czf "NeuroViewDICOM-${TAG}-linux-x64.tar.gz" -C release_linux NeuroViewDICOM
+          cp "release_linux/NeuroViewDICOM" "NeuroViewDICOM-${TAG}-linux-x64"
+          chmod +x "NeuroViewDICOM-${TAG}-linux-x64"
+          ls -lh "NeuroViewDICOM-${TAG}-linux-x64"
       - uses: actions/upload-artifact@v4
         with:
-          name: linux-bundle
-          path: NeuroViewDICOM-*-linux-x64.tar.gz
+          name: linux-bin
+          path: NeuroViewDICOM-*-linux-x64
 
   publish-release:
     name: Publish GitHub Release

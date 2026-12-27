@@ -1,5 +1,9 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller specification for packaging NeuroView DICOM into release/."""
+"""PyInstaller single-file (--onefile) specification for NeuroView DICOM.
+
+Produces a single self-contained executable (NeuroViewDICOM.exe on Windows,
+NeuroViewDICOM on Linux/macOS) with zero external Python or Qt dependencies.
+"""
 
 from pathlib import Path
 
@@ -35,22 +39,16 @@ pyz = PYZ(a.pure)
 exe = EXE(
     pyz,
     a.scripts,
+    a.binaries,
+    a.datas,
     [],
-    exclude_binaries=True,
     name="NeuroViewDICOM",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
-    console=False,
-)
-
-coll = COLLECT(
-    exe,
-    a.binaries,
-    a.datas,
-    strip=False,
-    upx=True,
+    upx=False,
     upx_exclude=[],
-    name="NeuroViewDICOM",
+    runtime_tmpdir=None,
+    console=False,
+    disable_windowed_traceback=False,
 )
