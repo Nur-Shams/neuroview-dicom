@@ -8,13 +8,16 @@ dist/
 *.whl
 *.tar.gz
 
-# Build intermediates & generated release binaries (keep build scripts & READMEs tracked)
+# Build intermediates & large standalone binary bundles (keep build scripts & release packages tracked)
 build/work/
 build/dist/
 build/lib/
 build/bdist.*/
 release/*
 !release/README.md
+!release/SHA256SUMS.txt
+!release/*.whl
+!release/*.tar.gz
 
 # Virtual environments
 .venv/
