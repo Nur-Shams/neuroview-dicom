@@ -1,4 +1,4 @@
-"""NeuroView DICOM MainWindow — VS Code-inspired Qt6 Medical Imaging & ML Workstation."""
+"""NeuroView DICOM MainWindow — VS Code-inspired Qt6 Medical Imaging, Analysis & Reporting Workstation."""
 
 from __future__ import annotations
 
@@ -16,32 +16,46 @@ from PySide6.QtWidgets import (
     QLabel,
     QMainWindow,
     QMessageBox,
-    QPlainTextEdit,
     QProgressBar,
     QSplitter,
     QStackedWidget,
     QStatusBar,
-    QTabWidget,
     QToolBar,
     QVBoxLayout,
     QWidget,
 )
 
 from neuroview import __app_name__, __version__
-from neuroview.core.dicom_loader import load_dicom_paths
+from neuroview.core.dicom_loader import (
+    decode_remaining_slices,
+    load_dicom_headers,
+    load_dicom_paths,
+)
+from neuroview.core.geometry import format_slice_location, slice_position_along_normal
 from neuroview.core.measurements import MeasurementStore
-from neuroview.core.models import PatientRecord, SeriesData
+from neuroview.core.models import PatientRecord, SeriesData, StudyRecord
+from neuroview.core.report_generator import (
+    ReportConfig,
+    ReportFigure,
+    SliceNoteStore,
+    collect_report_slice_candidates,
+    generate_docx_report,
+    generate_pdf_report,
+)
 from neuroview.core.sample_generator import generate_sample_philips_study
+from neuroview.core.settings import AppSettings
 from neuroview.core.windowing import WL_PRESETS
 from neuroview.ml import create_default_registry
 from neuroview.ml.base import DetectionOutput
-from neuroview.ui.command_palette import CommandPaletteDialog, PaletteCommand
+from neuroview.ui.analysis_dialog import IntensityAnalysisDialog
 from neuroview.ui.icons import get_icon
 from neuroview.ui.panels.activity_bar import ActivityBar
 from neuroview.ui.panels.explorer_panel import ExplorerPanel
 from neuroview.ui.panels.measurements_panel import MeasurementsPanel
 from neuroview.ui.panels.ml_panel import MLStudioPanel
 from neuroview.ui.panels.mpr_3d_panel import MPR3DPanel
+from neuroview.ui.panels.report_panel import ReportPanel
+from neuroview.ui.panels.settings_panel import SettingsPanel
 from neuroview.ui.panels.tags_panel import TagsPanel
 from neuroview.ui.theme import DARK_THEME_QSS, LIGHT_THEME_QSS
 from neuroview.ui.viewport_2d import DicomViewport2D, ViewerTool
@@ -50,30 +64,58 @@ from neuroview.ui.viewport_mpr import MPR3DWorkspace
 logger = logging.getLogger(__name__)
 
 
-class _DicomLoadWorker(QObject):
-    """Background worker loading DICOM files/folders without freezing the Qt UI thread."""
+class _ProgressiveDicomWorker(QObject):
+    """Two-Phase Progressive DICOM loader: instant Phase-1 headers + background Phase-2 pixel streaming."""
 
     progress = Signal(int, int, str)
-    finished = Signal(list, list)  # (patients, warnings)
+    initial_ready = Signal(list, list)  # Phase 1 done: (patients, warnings) — UI renders immediately!
+    all_decoded = Signal(int)  # Phase 2 done: count of background-decoded slices
     failed = Signal(str)
 
     def __init__(self, paths: list[str | Path]) -> None:
         super().__init__()
         self._paths = paths
+        self._cancelled = False
+
+    def cancel(self) -> None:
+        self._cancelled = True
 
     def run(self) -> None:
         try:
-            patients, warnings = load_dicom_paths(
+            # Phase 1: fast header-only scan + middle slice per series for instant thumbnails & display
+            patients, warnings = load_dicom_headers(
                 self._paths,
                 progress_cb=lambda cur, tot, name: self.progress.emit(cur, tot, name),
+                decode_middle_slices=True,
             )
-            self.finished.emit(patients, warnings)
+            self.initial_ready.emit(patients, warnings)
+            if not patients or self._cancelled:
+                self.all_decoded.emit(0)
+                return
+
+            # Phase 2: stream-decode remaining slices outward from middle of priority series
+            first_uid = None
+            for pat in patients:
+                for st in pat.studies:
+                    if st.series_list:
+                        first_uid = st.series_list[0].series_instance_uid
+                        break
+                if first_uid:
+                    break
+
+            decoded = decode_remaining_slices(
+                patients,
+                priority_series_uid=first_uid,
+                progress_cb=lambda cur, tot, name: self.progress.emit(cur, tot, name),
+                cancel_check=lambda: self._cancelled,
+            )
+            self.all_decoded.emit(decoded)
         except Exception as exc:
             self.failed.emit(str(exc))
 
 
 class MainWindow(QMainWindow):
-    """Main VS Code-style DICOM Viewer & ML Detection Workstation."""
+    """Main VS Code-style DICOM Viewer, Analysis, ML & Clinical Reporting Workstation."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -81,19 +123,25 @@ class MainWindow(QMainWindow):
         self.resize(1460, 880)
         self.setAcceptDrops(True)
 
-        # Core state
+        # Core state & settings
+        self.settings = AppSettings()
         self.patients: list[PatientRecord] = []
         self.series_by_uid: dict[str, SeriesData] = {}
-        self.measurement_store = MeasurementStore()
+        self.measurement_store = MeasurementStore(history_depth=self.settings.history_depth)
+        self.note_store = SliceNoteStore()
         self.ml_registry = create_default_registry()
         self._enabled_processor_ids: list[str] = []
+        self._processor_params: dict[str, dict[str, float]] = {}
         self._last_detection: DetectionOutput | None = None
-        self._dark_theme: bool = True
+        self._dark_theme: bool = self.settings.dark_theme
         self._current_layout: str = "1x1"
         self._localizer_mode: str = "current"
+        self._sync_scroll: bool = False
+        self._syncing_scroll_guard: bool = False
         self._load_thread: QThread | None = None
-        self._load_worker: _DicomLoadWorker | None = None
+        self._load_worker: _ProgressiveDicomWorker | None = None
         self._demo_dir: Path | None = None
+        self._toolbar_icon_specs: list[tuple[QAction, str, str | None, str | None]] = []
 
         # Cine playback timer
         self._cine_timer = QTimer(self)
@@ -105,9 +153,10 @@ class MainWindow(QMainWindow):
         self._build_menus_and_toolbar()
         self._build_status_bar()
         self._connect_signals()
-        self._apply_theme(dark=True)
+        self.set_active_tool(ViewerTool.SELECT)
+        self._apply_theme(dark=self.settings.dark_theme)
 
-        self.log("NeuroView DICOM initialized. Drop a DICOM folder, press Ctrl+O, or click 'Philips Demo'.")
+        self.log("NeuroView DICOM initialized. Drop a DICOM folder, press Ctrl+O, or open File → Demo Project.")
 
     # ------------------------------------------------------------------
     # UI Construction (VS Code Layout)
@@ -119,11 +168,11 @@ class MainWindow(QMainWindow):
         root_h.setContentsMargins(0, 0, 0, 0)
         root_h.setSpacing(0)
 
-        # 1. Far-left VS Code Activity Bar
+        # 1. Far-left VS Code Activity Bar (Explorer, Measurements, MPR/3D, ML, Tags, Report, Settings)
         self.activity_bar = ActivityBar(self)
         root_h.addWidget(self.activity_bar)
 
-        # 2. Horizontal splitter: Left Sidebar | Right (Viewports + Collapsible Bottom Panel)
+        # 2. Horizontal splitter: Left Sidebar | Central Viewport Area
         self.main_splitter = QSplitter(Qt.Orientation.Horizontal, self)
         self.main_splitter.setHandleWidth(2)
         root_h.addWidget(self.main_splitter, 1)
@@ -131,8 +180,8 @@ class MainWindow(QMainWindow):
         # Left Collapsible Sidebar Stack
         self.sidebar_container = QWidget(self)
         self.sidebar_container.setObjectName("SideBar")
-        self.sidebar_container.setMinimumWidth(245)
-        self.sidebar_container.setMaximumWidth(440)
+        self.sidebar_container.setMinimumWidth(250)
+        self.sidebar_container.setMaximumWidth(450)
         sb_layout = QVBoxLayout(self.sidebar_container)
         sb_layout.setContentsMargins(0, 0, 0, 0)
         sb_layout.setSpacing(0)
@@ -143,19 +192,18 @@ class MainWindow(QMainWindow):
         self.mpr_panel = MPR3DPanel(self.sidebar_stack)
         self.ml_panel = MLStudioPanel(self.ml_registry, self.sidebar_stack)
         self.tags_panel = TagsPanel(compact=False, parent=self.sidebar_stack)
+        self.report_panel = ReportPanel(self.note_store, parent=self.sidebar_stack)
+        self.settings_panel = SettingsPanel(self.settings, parent=self.sidebar_stack)
 
         self.sidebar_stack.addWidget(self.explorer_panel)      # 0
         self.sidebar_stack.addWidget(self.measurements_panel)  # 1
         self.sidebar_stack.addWidget(self.mpr_panel)           # 2
         self.sidebar_stack.addWidget(self.ml_panel)            # 3
         self.sidebar_stack.addWidget(self.tags_panel)          # 4
+        self.sidebar_stack.addWidget(self.report_panel)        # 5
+        self.sidebar_stack.addWidget(self.settings_panel)      # 6
         sb_layout.addWidget(self.sidebar_stack)
         self.main_splitter.addWidget(self.sidebar_container)
-
-        # Right vertical splitter: Editor/Viewport Area | Collapsible Bottom Panel
-        self.right_splitter = QSplitter(Qt.Orientation.Vertical, self)
-        self.right_splitter.setHandleWidth(2)
-        self.main_splitter.addWidget(self.right_splitter)
 
         # Central Viewport Stack: Page 0 = 2D Grid (1x1 / 1x2 / 2x2), Page 1 = MPR + 3D
         self.viewport_stack = QStackedWidget(self)
@@ -168,34 +216,39 @@ class MainWindow(QMainWindow):
             DicomViewport2D(self.measurement_store, viewport_index=i, parent=self.grid_container)
             for i in range(4)
         ]
+        for vp in self.viewports:
+            vp.set_dynamic_guides_visible(self.settings.show_dynamic_guides)
+            vp.set_slice_markers_visible(self.settings.show_slice_markers)
+            vp.set_overlays_visible(self.settings.show_overlays)
+            vp.set_noted_slices_provider(self.note_store.get_noted_slices)
+
         self.active_viewport: DicomViewport2D = self.viewports[0]
         self.active_viewport.set_active_highlight(True)
 
-        self.mpr_workspace = MPR3DWorkspace(self)
+        self.mpr_workspace = MPR3DWorkspace(self.measurement_store, self)
+        self.mpr_workspace.set_slice_markers_visible(self.settings.show_slice_markers)
 
         self.viewport_stack.addWidget(self.grid_container)  # 0
         self.viewport_stack.addWidget(self.mpr_workspace)   # 1
-        self.right_splitter.addWidget(self.viewport_stack)
+        self.main_splitter.addWidget(self.viewport_stack)
 
-        # Collapsible VS Code Bottom Panel (Activity Log & Quick DICOM Tags)
-        self.bottom_panel = QTabWidget(self)
-        self.bottom_panel.setObjectName("BottomPanel")
-        self.bottom_panel.setMinimumHeight(130)
-        self.log_console = QPlainTextEdit(self)
-        self.log_console.setReadOnly(True)
-        self.log_console.setStyleSheet(
-            "QPlainTextEdit { background: #1A1A1C; color: #A9B7C6; font-family: Consolas, monospace; "
-            "font-size: 11px; border: none; padding: 4px; }"
-        )
-        self.bottom_tags = TagsPanel(compact=True, parent=self)
-        self.bottom_panel.addTab(self.log_console, "Output / Activity Log")
-        self.bottom_panel.addTab(self.bottom_tags, "DICOM Tags (Quick)")
-        self.bottom_panel.setVisible(False)  # Clean spacious default; toggle with Ctrl+`
-        self.right_splitter.addWidget(self.bottom_panel)
-
-        self.main_splitter.setSizes([285, 1120])
-        self.right_splitter.setSizes([720, 180])
+        self.main_splitter.setSizes([290, 1120])
         self._apply_grid_layout("1x1")
+
+    def _register_toolbar_icon(
+        self,
+        action: QAction,
+        icon_name: str,
+        dark_color: str | None = None,
+        light_color: str | None = None,
+    ) -> None:
+        self._toolbar_icon_specs.append((action, icon_name, dark_color, light_color))
+
+    def _refresh_toolbar_icons(self, dark: bool) -> None:
+        default_col = "#D4D4D4" if dark else "#2F2F2F"
+        for action, icon_name, dark_col, light_col in self._toolbar_icon_specs:
+            col = (dark_col if dark else light_col) or default_col
+            action.setIcon(get_icon(icon_name, col, 22))
 
     def _build_menus_and_toolbar(self) -> None:
         # --- Menu Bar ---
@@ -206,8 +259,17 @@ class MainWindow(QMainWindow):
         self.act_open_folder.setShortcut(QKeySequence("Ctrl+O"))
         self.act_open_files = file_menu.addAction(get_icon("file"), "Open DICOM Files...", self.open_dicom_files)
         self.act_open_files.setShortcut(QKeySequence("Ctrl+Shift+O"))
-        self.act_demo = file_menu.addAction(
-            get_icon("sparkle_demo", "#FFD600"), "Load Philips 3T Demo Study", self.load_philips_demo
+
+        # Demo Project submenu under File
+        self.demo_menu = file_menu.addMenu("Demo Project")
+        self.act_demo = self.demo_menu.addAction("Philips Ingenia 3T MRI", self.load_philips_demo)
+
+        file_menu.addSeparator()
+        self.act_export_pdf = file_menu.addAction(
+            get_icon("report"), "Export Clinical Report (PDF)...", lambda: self.export_report_pdf()
+        )
+        self.act_export_docx = file_menu.addAction(
+            get_icon("file"), "Export Clinical Report (DOCX)...", lambda: self.export_report_docx()
         )
         file_menu.addSeparator()
         self.act_snapshot = file_menu.addAction(get_icon("camera"), "Export Viewport Snapshot (PNG)...", self.export_snapshot)
@@ -217,27 +279,36 @@ class MainWindow(QMainWindow):
         file_menu.addAction("Exit", self.close, QKeySequence("Ctrl+Q"))
 
         view_menu = mb.addMenu("&View")
-        self.act_cmd_palette = view_menu.addAction(
-            get_icon("command"), "Command Palette...", self.open_command_palette, QKeySequence("Ctrl+Shift+P")
-        )
-        view_menu.addSeparator()
         view_menu.addAction("Layout: 1×1 Single", lambda: self.set_layout_mode("1x1"), QKeySequence("Alt+1"))
         view_menu.addAction("Layout: 1×2 Dual", lambda: self.set_layout_mode("1x2"), QKeySequence("Alt+2"))
         view_menu.addAction("Layout: 2×2 Quad", lambda: self.set_layout_mode("2x2"), QKeySequence("Alt+3"))
         view_menu.addAction("Layout: 3D + MPR", lambda: self.set_layout_mode("mpr3d"), QKeySequence("Alt+4"))
         view_menu.addSeparator()
         self.act_toggle_sidebar = view_menu.addAction("Toggle Sidebar", self.toggle_sidebar, QKeySequence("Ctrl+B"))
-        self.act_toggle_bottom = view_menu.addAction(
-            "Toggle Bottom Panel (Log / Tags)", self.toggle_bottom_panel, QKeySequence("Ctrl+`")
-        )
         self.act_toggle_overlays = view_menu.addAction("Toggle Clinical Overlays", self.toggle_overlays, QKeySequence("O"))
         self.act_toggle_overlays.setCheckable(True)
-        self.act_toggle_overlays.setChecked(True)
-        view_menu.addAction("Toggle Dark / Light Theme", self.toggle_theme)
+        self.act_toggle_overlays.setChecked(self.settings.show_overlays)
+        self.act_sync_scroll = view_menu.addAction(
+            get_icon("sync"), "Synchronize Multi-Series Scrolling", self.set_sync_scroll
+        )
+        self.act_sync_scroll.setCheckable(True)
+        self.act_sync_scroll.setChecked(False)
+        view_menu.addSeparator()
+        self.act_report_tab = view_menu.addAction(
+            get_icon("report"),
+            "Documentation & Report Generator...",
+            lambda: self._open_sidebar_panel(ActivityBar.REPORT_INDEX),
+        )
+        self.act_settings = view_menu.addAction(
+            get_icon("settings"),
+            "Settings & Preferences...",
+            lambda: self._open_sidebar_panel(ActivityBar.SETTINGS_INDEX),
+            QKeySequence("Ctrl+,"),
+        )
 
         tools_menu = mb.addMenu("&Tools")
-        self.act_undo = tools_menu.addAction(get_icon("undo"), "Undo Measurement", self.undo_measurement, QKeySequence("Ctrl+Z"))
-        self.act_redo = tools_menu.addAction(get_icon("redo"), "Redo Measurement", self.redo_measurement, QKeySequence("Ctrl+Y"))
+        self.act_undo = tools_menu.addAction(get_icon("undo"), "Undo Slice Annotation", self.undo_measurement, QKeySequence("Ctrl+Z"))
+        self.act_redo = tools_menu.addAction(get_icon("redo"), "Redo Slice Annotation", self.redo_measurement, QKeySequence("Ctrl+Y"))
         tools_menu.addSeparator()
         tools_menu.addAction("Auto Window/Level", self.auto_window_active, QKeySequence("A"))
         tools_menu.addAction("Reset View", self.reset_active_view, QKeySequence("R"))
@@ -245,7 +316,7 @@ class MainWindow(QMainWindow):
         tools_menu.addAction("Play / Pause Cine", self.toggle_cine, QKeySequence("Space"))
 
         ml_menu = mb.addMenu("&ML / AI")
-        ml_menu.addAction(get_icon("ml", "#CE93D8"), "Open ML Detection Studio", lambda: self._open_sidebar_panel(3))
+        ml_menu.addAction(get_icon("ml", "#CE93D8"), "Open ML & Image Processing Studio", lambda: self._open_sidebar_panel(3))
         ml_menu.addAction(
             "Run Hyperintense Lesion Detector (Slice)",
             lambda: self.run_ml_detector("hyperintense_lesion", 0.55, full_volume=False),
@@ -260,15 +331,12 @@ class MainWindow(QMainWindow):
         )
         ml_menu.addAction("Clear ML Overlays", self.clear_ml_detections)
 
-        # --- Top Clinical Toolbar ---
-        tb = QToolBar("Main Toolbar", self)
+        # --- Top Clinical Toolbar (Standard compact height, 20x20 crisp icons) ---
+        self.main_toolbar = QToolBar("Main Toolbar", self)
+        tb = self.main_toolbar
         tb.setMovable(False)
-        tb.setIconSize(QSize(18, 18))
+        tb.setIconSize(QSize(20, 20))
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, tb)
-
-        tb.addAction(self.act_open_folder)
-        tb.addAction(self.act_demo)
-        tb.addSeparator()
 
         # Layout buttons
         self._layout_actions: dict[str, QAction] = {}
@@ -280,28 +348,33 @@ class MainWindow(QMainWindow):
             ("2x2", "layout_2x2", "2×2 Quad Viewports (Alt+3)"),
             ("mpr3d", "mpr_3d", "Synchronized 3-Plane MPR + 3D Volume (Alt+4)"),
         ):
-            act = QAction(get_icon(icon), tip, self)
+            act = QAction(get_icon(icon, size=22), tip, self)
             act.setCheckable(True)
             act.setToolTip(tip)
             act.triggered.connect(lambda _=False, k=key: self.set_layout_mode(k))
             lay_group.addAction(act)
             tb.addAction(act)
             self._layout_actions[key] = act
+            self._register_toolbar_icon(act, icon)
         self._layout_actions["1x1"].setChecked(True)
+        tb.addAction(self.act_sync_scroll)
+        self._register_toolbar_icon(self.act_sync_scroll, "sync")
         tb.addSeparator()
 
-        # Interactive Navigation & Measurement Tools
+        # Interactive Selection, Navigation & Measurement Tools (click active tool to deactivate -> Select)
         self._tool_actions: dict[ViewerTool, QAction] = {}
-        tool_group = QActionGroup(self)
-        tool_group.setExclusive(True)
         tool_specs = [
+            (ViewerTool.SELECT, "select", "Selection Cursor (V)  [Default — select, move, edit, delete annotations]", "V"),
+            (None, None, None, None),
             (ViewerTool.WINDOW_LEVEL, "wl", "Window / Level (W)  [also Right-Drag anytime]", "W"),
+            (ViewerTool.WL_ROI, "wl_roi", "Window / Level ROI Box  [Drag box to optimize local tissue contrast]", ""),
             (ViewerTool.SCROLL, "scroll", "Stack Scroll (S)  [also Mouse Wheel anytime]", "S"),
             (ViewerTool.PAN, "pan", "Pan (P)  [also Middle-Drag anytime]", "P"),
             (ViewerTool.ZOOM, "zoom", "Zoom (Z)  [also Ctrl+Wheel anytime]", "Z"),
             (ViewerTool.LOUPE, "loupe", "Magnifier Loupe (G)", "G"),
             (None, None, None, None),
             (ViewerTool.LENGTH, "length", "Linear Distance / Ruler (L)", "L"),
+            (ViewerTool.BIDIRECTIONAL, "bidirectional", "Bidirectional RECIST 1.1 Caliper (Long × Short Axis)", "B"),
             (ViewerTool.ANGLE, "angle", "3-Point Angle", ""),
             (ViewerTool.COBB_ANGLE, "cobb", "4-Point Cobb Angle", ""),
             (ViewerTool.ELLIPSE, "ellipse", "Ellipse ROI (Area / Mean / SD)", "E"),
@@ -314,16 +387,16 @@ class MainWindow(QMainWindow):
             if tool is None:
                 tb.addSeparator()
                 continue
-            act = QAction(get_icon(icon), tip, self)
+            assert icon is not None and tip is not None
+            act = QAction(get_icon(icon, size=22), tip, self)
             act.setCheckable(True)
             act.setToolTip(tip)
             if shortcut:
                 act.setShortcut(QKeySequence(shortcut))
-            act.triggered.connect(lambda _=False, t=tool: self.set_active_tool(t))
-            tool_group.addAction(act)
+            act.triggered.connect(lambda _=False, t=tool: self._toggle_tool(t))
             tb.addAction(act)
             self._tool_actions[tool] = act
-        self._tool_actions[ViewerTool.WINDOW_LEVEL].setChecked(True)
+            self._register_toolbar_icon(act, icon)
         tb.addSeparator()
 
         # Quick Image Transform & Utility Actions
@@ -336,32 +409,38 @@ class MainWindow(QMainWindow):
             ("reset", "Reset View (R)", self.reset_active_view),
             ("overlay", "Toggle Clinical Overlays (O)", self.toggle_overlays),
         ):
-            act = QAction(get_icon(icon), tip, self)
+            act = QAction(get_icon(icon, size=22), tip, self)
             act.setToolTip(tip)
             act.triggered.connect(slot)
             tb.addAction(act)
+            self._register_toolbar_icon(act, icon)
 
         tb.addSeparator()
         tb.addAction(self.act_undo)
         tb.addAction(self.act_redo)
         tb.addAction(self.act_snapshot)
+        self._register_toolbar_icon(self.act_undo, "undo")
+        self._register_toolbar_icon(self.act_redo, "redo")
+        self._register_toolbar_icon(self.act_snapshot, "camera")
         tb.addSeparator()
 
-        act_ml_quick = QAction(get_icon("ml", "#CE93D8"), "ML Detection Studio", self)
-        act_ml_quick.setToolTip("Open ML Processing & Detection Studio")
+        act_ml_quick = QAction(get_icon("ml", "#CE93D8", 22), "ML & Image Processing Studio", self)
+        act_ml_quick.setToolTip("Open ML & Image Processing Studio")
         act_ml_quick.triggered.connect(lambda: self._open_sidebar_panel(3))
         tb.addAction(act_ml_quick)
+        self._register_toolbar_icon(act_ml_quick, "ml", "#CE93D8", "#7B1FA2")
 
-        act_pal = QAction(get_icon("command", "#4FC1FF"), "Command Palette (Ctrl+Shift+P)", self)
-        act_pal.setToolTip("Command Palette (Ctrl+Shift+P)")
-        act_pal.triggered.connect(self.open_command_palette)
-        tb.addAction(act_pal)
+        act_rep_quick = QAction(get_icon("report", "#4FC1FF", 22), "Documentation & Report Generator", self)
+        act_rep_quick.setToolTip("Open Documentation & Report Generator (PDF / DOCX)")
+        act_rep_quick.triggered.connect(lambda: self._open_sidebar_panel(ActivityBar.REPORT_INDEX))
+        tb.addAction(act_rep_quick)
+        self._register_toolbar_icon(act_rep_quick, "report", "#4FC1FF", "#005FB8")
 
     def _build_status_bar(self) -> None:
         sb = QStatusBar(self)
         self.setStatusBar(sb)
 
-        self.status_tool_lbl = QLabel("Tool: Window/Level")
+        self.status_tool_lbl = QLabel("Tool: Select")
         self.status_layout_lbl = QLabel("Layout: 1×1")
         self.status_cursor_lbl = QLabel("Ready")
         self.status_ml_lbl = QLabel("ML: Idle")
@@ -385,12 +464,9 @@ class MainWindow(QMainWindow):
         # Activity Bar
         self.activity_bar.panel_selected.connect(self._open_sidebar_panel)
         self.activity_bar.toggle_sidebar_requested.connect(self.toggle_sidebar)
-        self.activity_bar.command_palette_requested.connect(self.open_command_palette)
-        self.activity_bar.theme_toggle_requested.connect(self.toggle_theme)
 
         # Explorer Panel
         self.explorer_panel.open_folder_requested.connect(self.open_dicom_folder)
-        self.explorer_panel.load_demo_requested.connect(self.load_philips_demo)
         self.explorer_panel.series_selected.connect(self._load_series_into_active_viewport)
         self.explorer_panel.series_open_in_next.connect(self._load_series_into_next_viewport)
         self.explorer_panel.preset_selected.connect(self._apply_wl_preset)
@@ -400,6 +476,9 @@ class MainWindow(QMainWindow):
 
         # Measurements Panel
         self.measurements_panel.jump_to_measurement.connect(self._jump_to_series_slice)
+        self.measurements_panel.measurement_selected.connect(lambda mid: self.active_viewport.set_selected_measurement(mid))
+        self.measurements_panel.edit_label_requested.connect(self._edit_measurement_label)
+        self.measurements_panel.analyze_requested.connect(self.open_intensity_analysis)
         self.measurements_panel.delete_requested.connect(self._delete_measurement)
         self.measurements_panel.clear_all_requested.connect(self._clear_all_measurements)
         self.measurements_panel.export_csv_requested.connect(self.export_measurements_csv)
@@ -419,8 +498,24 @@ class MainWindow(QMainWindow):
         self.ml_panel.clear_detections_requested.connect(self.clear_ml_detections)
         self.ml_panel.overlay_opacity_changed.connect(self._set_ml_opacity)
         self.ml_panel.overlay_visibility_changed.connect(self._set_ml_visibility)
-        self.ml_panel.jump_to_finding.connect(lambda idx: self.active_viewport.set_slice_index(idx))
+        self.ml_panel.jump_to_finding.connect(self._jump_to_ml_finding)
         self.ml_panel.export_report_requested.connect(self.export_ml_report)
+
+        # Report / Documentation Panel
+        self.report_panel.add_current_slice_requested.connect(self._bookmark_current_slice_for_report)
+        self.report_panel.jump_to_slice_requested.connect(self._jump_to_series_slice)
+        self.report_panel.slice_note_changed.connect(self._on_slice_note_changed)
+        self.report_panel.slice_inclusion_changed.connect(self._on_slice_inclusion_changed)
+        self.report_panel.auto_rules_changed.connect(self._refresh_report_panel)
+        self.report_panel.export_pdf_requested.connect(lambda: self.export_report_pdf())
+        self.report_panel.export_docx_requested.connect(lambda: self.export_report_docx())
+
+        # Settings Panel
+        self.settings_panel.theme_changed.connect(self.set_dark_theme)
+        self.settings_panel.dynamic_guides_changed.connect(self.set_dynamic_guides_visible)
+        self.settings_panel.history_depth_changed.connect(self.set_history_depth)
+        self.settings_panel.overlays_changed.connect(self.set_overlays_visible)
+        self.settings_panel.slice_markers_changed.connect(self.set_slice_markers_visible)
 
         # 2D Viewports
         for vp in self.viewports:
@@ -428,40 +523,77 @@ class MainWindow(QMainWindow):
             vp.slice_changed.connect(self._on_active_slice_changed)
             vp.cursor_info_changed.connect(self.status_cursor_lbl.setText)
             vp.measurements_changed.connect(self._on_measurements_updated)
+            vp.measurement_selected.connect(self.measurements_panel.select_item)
+            vp.analyze_measurement_requested.connect(self.open_intensity_analysis)
 
     # ------------------------------------------------------------------
-    # Logging & Theme
+    # Logging, Theme & Settings
     # ------------------------------------------------------------------
     def log(self, message: str) -> None:
-        self.log_console.appendPlainText(message)
         logger.info(message)
 
     def _apply_theme(self, dark: bool) -> None:
         self._dark_theme = dark
+        self.settings.dark_theme = dark
         app = QApplication.instance()
         if app is not None:
             app.setStyleSheet(DARK_THEME_QSS if dark else LIGHT_THEME_QSS)
+        self._refresh_toolbar_icons(dark)
+        self.settings_panel.sync_from_settings(self.settings)
+
+    def set_dark_theme(self, dark: bool) -> None:
+        self._apply_theme(dark)
+        self.log(f"Switched theme to {'Dark+' if dark else 'Light+'}.")
 
     def toggle_theme(self) -> None:
-        self._apply_theme(not self._dark_theme)
-        self.log(f"Switched theme to {'VS Code Dark+' if self._dark_theme else 'VS Code Light+'}.")
+        self.set_dark_theme(not self._dark_theme)
+
+    def set_dynamic_guides_visible(self, visible: bool) -> None:
+        self.settings.show_dynamic_guides = visible
+        for vp in self.viewports:
+            vp.set_dynamic_guides_visible(visible)
+        self.settings_panel.sync_from_settings(self.settings)
+
+    def set_slice_markers_visible(self, visible: bool) -> None:
+        self.settings.show_slice_markers = visible
+        for vp in self.viewports:
+            vp.set_slice_markers_visible(visible)
+        self.mpr_workspace.set_slice_markers_visible(visible)
+        self.settings_panel.sync_from_settings(self.settings)
+
+    def set_history_depth(self, depth: int) -> None:
+        self.settings.history_depth = max(1, int(depth))
+        self.measurement_store.set_history_depth(self.settings.history_depth)
+        self.settings_panel.sync_from_settings(self.settings)
+
+    def set_overlays_visible(self, visible: bool) -> None:
+        self.settings.show_overlays = visible
+        self.act_toggle_overlays.setChecked(visible)
+        for vp in self.viewports:
+            vp.set_overlays_visible(visible)
+        self.settings_panel.sync_from_settings(self.settings)
+
+    def set_sync_scroll(self, enabled: bool) -> None:
+        self._sync_scroll = bool(enabled)
+        self.act_sync_scroll.blockSignals(True)
+        self.act_sync_scroll.setChecked(self._sync_scroll)
+        self.act_sync_scroll.blockSignals(False)
 
     # ------------------------------------------------------------------
-    # Sidebar & Bottom Panel Controls
+    # Sidebar Controls
     # ------------------------------------------------------------------
     def _open_sidebar_panel(self, index: int) -> None:
         self.sidebar_container.setVisible(True)
         self.sidebar_stack.setCurrentIndex(index)
         self.activity_bar.set_active_panel(index)
+        if index == ActivityBar.REPORT_INDEX:
+            self._refresh_report_panel()
 
     def toggle_sidebar(self) -> None:
         self.sidebar_container.setVisible(not self.sidebar_container.isVisible())
 
-    def toggle_bottom_panel(self) -> None:
-        self.bottom_panel.setVisible(not self.bottom_panel.isVisible())
-
     # ------------------------------------------------------------------
-    # DICOM Loading (Threaded, Non-blocking, Crash-Safe)
+    # Two-Phase Progressive DICOM Loading (Fast Phase-1 + Background Phase-2)
     # ------------------------------------------------------------------
     def open_dicom_folder(self) -> None:
         folder = QFileDialog.getExistingDirectory(self, "Select DICOM Study Folder")
@@ -484,28 +616,32 @@ class MainWindow(QMainWindow):
         self.load_paths([self._demo_dir])
 
     def load_paths(self, paths: list[str | Path], synchronous: bool = False) -> None:
-        """Load DICOM files/folders either asynchronously (default) or synchronously (tests/CLI)."""
+        """Load DICOM files/folders via Two-Phase Progressive Loading (async) or synchronous eager load."""
         if synchronous:
-            patients, warnings = load_dicom_paths(paths)
-            self._on_load_finished(patients, warnings)
+            patients, warnings = load_dicom_paths(paths, eager=True)
+            self._on_initial_load_ready(patients, warnings)
+            self._on_all_slices_decoded(0)
             return
 
         if self._load_thread is not None and self._load_thread.isRunning():
-            self.log("A DICOM load is already in progress; please wait...")
-            return
+            if self._load_worker is not None:
+                self._load_worker.cancel()
+            self._load_thread.quit()
+            self._load_thread.wait(1500)
 
         self.progress_bar.setVisible(True)
         self.progress_bar.setRange(0, 0)
-        self.log(f"Scanning DICOM path(s): {', '.join(str(p) for p in paths)}")
+        self.log(f"Phase-1 header scan: {', '.join(str(p) for p in paths)}")
 
         self._load_thread = QThread(self)
-        self._load_worker = _DicomLoadWorker(paths)
+        self._load_worker = _ProgressiveDicomWorker(paths)
         self._load_worker.moveToThread(self._load_thread)
         self._load_thread.started.connect(self._load_worker.run)
         self._load_worker.progress.connect(self._on_load_progress)
-        self._load_worker.finished.connect(self._on_load_finished)
+        self._load_worker.initial_ready.connect(self._on_initial_load_ready)
+        self._load_worker.all_decoded.connect(self._on_all_slices_decoded)
         self._load_worker.failed.connect(self._on_load_failed)
-        self._load_worker.finished.connect(self._load_thread.quit)
+        self._load_worker.all_decoded.connect(self._load_thread.quit)
         self._load_worker.failed.connect(self._load_thread.quit)
         self._load_thread.start()
 
@@ -518,11 +654,11 @@ class MainWindow(QMainWindow):
         self.log(f"ERROR loading DICOM: {err}")
         QMessageBox.warning(self, "DICOM Load Error", f"Could not load DICOM files:\n{err}")
 
-    def _on_load_finished(self, patients: list[PatientRecord], warnings: list[str]) -> None:
-        self.progress_bar.setVisible(False)
+    def _on_initial_load_ready(self, patients: list[PatientRecord], warnings: list[str]) -> None:
         for w in warnings[:10]:
             self.log(f"Warning: {w}")
         if not patients:
+            self.progress_bar.setVisible(False)
             self.log("No valid DICOM images were found.")
             return
 
@@ -536,9 +672,8 @@ class MainWindow(QMainWindow):
                     all_series.append(ser)
 
         self.explorer_panel.populate(patients)
-        self.log(f"Loaded {len(all_series)} series ({sum(s.num_slices for s in all_series)} total slices).")
+        self.log(f"Study ready: {len(all_series)} series ({sum(s.num_slices for s in all_series)} total slices).")
 
-        # Populate viewports automatically (series 0 in VP0, series 1 in VP1, etc.)
         for i, vp in enumerate(self.viewports):
             if i < len(all_series):
                 vp.set_series(all_series[i])
@@ -550,6 +685,12 @@ class MainWindow(QMainWindow):
             if self._current_layout == "mpr3d":
                 self.mpr_workspace.set_series(all_series[0])
             self._update_localizer_lines()
+            self._refresh_report_panel()
+
+    def _on_all_slices_decoded(self, count: int) -> None:
+        self.progress_bar.setVisible(False)
+        if count > 0:
+            self.log(f"Phase-2 background cache complete ({count} additional slices pre-decoded).")
 
     # ------------------------------------------------------------------
     # Viewport & Layout Management
@@ -572,7 +713,6 @@ class MainWindow(QMainWindow):
             self._update_localizer_lines()
 
     def _apply_grid_layout(self, mode: str) -> None:
-        # Remove all from layout and explicitly hide every viewport (prevents orphan widgets at (0,0))
         while self.grid_layout.count():
             self.grid_layout.takeAt(0)
         for vp in self.viewports:
@@ -607,13 +747,30 @@ class MainWindow(QMainWindow):
             v.set_active_highlight(v is vp)
         sl = vp.current_slice
         self.tags_panel.set_slice(sl)
-        self.bottom_tags.set_slice(sl)
         self._update_localizer_lines()
+        self._sync_report_active_slice()
 
     def _on_active_slice_changed(self, _idx: int) -> None:
         sl = self.active_viewport.current_slice
         self.tags_panel.set_slice(sl)
-        self.bottom_tags.set_slice(sl)
+        self._sync_report_active_slice()
+
+        # Optional synchronized multi-series scrolling by physical 3D LPS slice location
+        if self._sync_scroll and not self._syncing_scroll_guard and sl is not None:
+            self._syncing_scroll_guard = True
+            try:
+                ref_pos = slice_position_along_normal(sl)
+                for vp in self.viewports:
+                    if vp is self.active_viewport or not vp.isVisible() or vp.series is None or vp.series.num_slices <= 1:
+                        continue
+                    best_i = min(
+                        range(vp.series.num_slices),
+                        key=lambda idx: abs(slice_position_along_normal(vp.series.slices[idx]) - ref_pos),
+                    )
+                    vp.set_slice_index(best_i)
+            finally:
+                self._syncing_scroll_guard = False
+
         self._update_localizer_lines()
 
     def _load_series_into_active_viewport(self, series: SeriesData) -> None:
@@ -646,14 +803,23 @@ class MainWindow(QMainWindow):
                 vp.set_localizer_sources(self._localizer_mode, sources)
 
     # ------------------------------------------------------------------
-    # Tools, Cine, Presets & Measurements
+    # Tools (Click to Activate / Deactivate -> Default Selection Cursor)
     # ------------------------------------------------------------------
+    def _toggle_tool(self, tool: ViewerTool) -> None:
+        if tool != ViewerTool.SELECT and self.active_viewport.active_tool == tool:
+            self.set_active_tool(ViewerTool.SELECT)
+        else:
+            self.set_active_tool(tool)
+
     def set_active_tool(self, tool: ViewerTool) -> None:
-        if tool in self._tool_actions:
-            self._tool_actions[tool].setChecked(True)
+        for t, act in self._tool_actions.items():
+            act.blockSignals(True)
+            act.setChecked(t == tool)
+            act.blockSignals(False)
         for vp in self.viewports:
             vp.set_tool(tool)
-        self.status_tool_lbl.setText(f"Tool: {tool.name.replace('_', ' ').title()}")
+        label = "Select (Cursor)" if tool == ViewerTool.SELECT else tool.name.replace("_", " ").title()
+        self.status_tool_lbl.setText(f"Tool: {label}")
 
     def _apply_wl_preset(self, preset_name: str) -> None:
         for p in WL_PRESETS:
@@ -679,10 +845,7 @@ class MainWindow(QMainWindow):
         self.active_viewport.toggle_invert()
 
     def toggle_overlays(self) -> None:
-        vis = not self.active_viewport.show_overlays
-        self.act_toggle_overlays.setChecked(vis)
-        for vp in self.viewports:
-            vp.set_overlays_visible(vis)
+        self.set_overlays_visible(not self.active_viewport.show_overlays)
 
     def toggle_cine(self) -> None:
         self._set_cine_playing(not self._cine_timer.isActive())
@@ -700,28 +863,74 @@ class MainWindow(QMainWindow):
     def _on_cine_tick(self) -> None:
         self.active_viewport.step_slice(1, wrap=True)
 
+    # ------------------------------------------------------------------
+    # Per-Slice Measurements, Intensity Analysis & History
+    # ------------------------------------------------------------------
     def _on_measurements_updated(self) -> None:
-        self.measurements_panel.refresh()
+        self.measurements_panel.refresh(selected_id=self.active_viewport.selected_measurement_id)
         for vp in self.viewports:
             vp.update()
+        self.mpr_workspace.refresh_slice_markers()
+        self._refresh_report_panel()
+
+    def open_intensity_analysis(self, item_id: str) -> None:
+        item = self.measurement_store.get_by_id(item_id)
+        if item is None:
+            return
+        ser = self.series_by_uid.get(item.series_uid)
+        sl = ser.get_slice(item.slice_index) if ser is not None else self.active_viewport.current_slice
+        if sl is None:
+            return
+        dlg = IntensityAnalysisDialog(item, sl, parent=self)
+        dlg.exec()
 
     def undo_measurement(self) -> None:
-        if self.measurement_store.undo():
+        vp = self.active_viewport
+        changed = (
+            self.measurement_store.undo(vp.series.series_instance_uid, vp.slice_index)
+            if vp.series is not None
+            else self.measurement_store.undo()
+        )
+        if changed:
+            if vp.selected_measurement_id is not None and self.measurement_store.get_by_id(vp.selected_measurement_id) is None:
+                vp.set_selected_measurement(None)
             self._on_measurements_updated()
 
     def redo_measurement(self) -> None:
-        if self.measurement_store.redo():
+        vp = self.active_viewport
+        changed = (
+            self.measurement_store.redo(vp.series.series_instance_uid, vp.slice_index)
+            if vp.series is not None
+            else self.measurement_store.redo()
+        )
+        if changed:
+            self._on_measurements_updated()
+
+    def _edit_measurement_label(self, item_id: str, new_label: str) -> None:
+        item = self.measurement_store.get_by_id(item_id)
+        if item is None:
+            return
+        ser = self.series_by_uid.get(item.series_uid)
+        sl = ser.get_slice(item.slice_index) if ser is not None else self.active_viewport.current_slice
+        if self.measurement_store.update_label(item_id, new_label, sl):
             self._on_measurements_updated()
 
     def _delete_measurement(self, item_id: str) -> None:
         if self.measurement_store.delete(item_id):
+            for vp in self.viewports:
+                if vp.selected_measurement_id == item_id:
+                    vp.set_selected_measurement(None)
             self._on_measurements_updated()
 
     def _clear_all_measurements(self) -> None:
         self.measurement_store.clear_series(None)
+        for vp in self.viewports:
+            vp.set_selected_measurement(None)
         self._on_measurements_updated()
 
     def _jump_to_series_slice(self, series_uid: str, slice_index: int) -> None:
+        if self._cine_timer.isActive():
+            self._set_cine_playing(False)
         ser = self.series_by_uid.get(series_uid)
         if ser is not None:
             if self.active_viewport.series is None or self.active_viewport.series.series_instance_uid != series_uid:
@@ -730,12 +939,179 @@ class MainWindow(QMainWindow):
                 self.active_viewport.set_slice_index(slice_index)
 
     # ------------------------------------------------------------------
+    # Documentation & Clinical Report Generation (PDF & DOCX)
+    # ------------------------------------------------------------------
+    def _all_series(self) -> list[SeriesData]:
+        return list(self.series_by_uid.values())
+
+    def _primary_study(self) -> StudyRecord | None:
+        for pat in self.patients:
+            if pat.studies:
+                return pat.studies[0]
+        return None
+
+    def _sync_report_active_slice(self) -> None:
+        ser = self.active_viewport.series
+        if ser is None:
+            self.report_panel.set_active_slice(None, "", 0)
+        else:
+            self.report_panel.set_active_slice(
+                ser.series_instance_uid, f"Se {ser.series_number}", self.active_viewport.slice_index
+            )
+
+    def _refresh_report_panel(self) -> None:
+        candidates = collect_report_slice_candidates(
+            self._all_series(),
+            self.measurement_store,
+            self.note_store,
+            detection_output=self._last_detection,
+            auto_include_annotated=self.report_panel.auto_ann_cb.isChecked(),
+            auto_include_ml=self.report_panel.auto_ml_cb.isChecked(),
+        )
+        self.report_panel.refresh_candidates(candidates)
+        self._sync_report_active_slice()
+
+    def _bookmark_current_slice_for_report(self) -> None:
+        ser = self.active_viewport.series
+        if ser is None:
+            return
+        self.note_store.set_included(ser.series_instance_uid, self.active_viewport.slice_index, True)
+        self._refresh_report_panel()
+        for vp in self.viewports:
+            vp.update()
+
+    def _on_slice_note_changed(self, series_uid: str, slice_index: int, comment: str) -> None:
+        self.note_store.set_comment(series_uid, slice_index, comment)
+        self._refresh_report_panel()
+        for vp in self.viewports:
+            vp.update()
+
+    def _on_slice_inclusion_changed(self, series_uid: str, slice_index: int, included: bool) -> None:
+        self.note_store.set_included(series_uid, slice_index, included)
+        self._refresh_report_panel()
+        for vp in self.viewports:
+            vp.update()
+
+    def _build_report_figures(self) -> list[ReportFigure]:
+        candidates = collect_report_slice_candidates(
+            self._all_series(),
+            self.measurement_store,
+            self.note_store,
+            detection_output=self._last_detection,
+            auto_include_annotated=self.report_panel.auto_ann_cb.isChecked(),
+            auto_include_ml=self.report_panel.auto_ml_cb.isChecked(),
+        )
+        included = [c for c in candidates if c.included]
+        # If nothing was explicitly annotated/noted yet, fall back to the active viewport slice
+        if not included and self.active_viewport.series is not None:
+            ser = self.active_viewport.series
+            idx = self.active_viewport.slice_index
+            sl = ser.get_slice(idx)
+            included = [
+                type("Fallback", (), {
+                    "series_uid": ser.series_instance_uid,
+                    "series_number": ser.series_number,
+                    "series_description": ser.series_description,
+                    "slice_index": idx,
+                    "total_slices": ser.num_slices,
+                    "location_text": format_slice_location(sl) if sl else "",
+                    "comment": self.note_store.get_comment(ser.series_instance_uid, idx),
+                    "measurement_summaries": [],
+                })()
+            ]
+
+        figures: list[ReportFigure] = []
+        for c in included:
+            ser = self.series_by_uid.get(c.series_uid)
+            if ser is None:
+                continue
+            sl = ser.get_slice(c.slice_index)
+            png_bytes = self.active_viewport.render_slice_png_bytes(
+                ser, c.slice_index, size=720, show_overlays=self.settings.show_overlays
+            )
+            phys_parts: list[str] = []
+            if sl is not None:
+                if sl.repetition_time is not None:
+                    phys_parts.append(f"TR {sl.repetition_time:.0f} ms")
+                if sl.echo_time is not None:
+                    phys_parts.append(f"TE {sl.echo_time:.1f} ms")
+                if sl.slice_thickness is not None:
+                    phys_parts.append(f"Thk {sl.slice_thickness:.1f} mm")
+            figures.append(
+                ReportFigure(
+                    series_number=c.series_number,
+                    series_description=c.series_description,
+                    slice_index=c.slice_index,
+                    total_slices=c.total_slices,
+                    location_text=c.location_text,
+                    png_bytes=png_bytes,
+                    comment=c.comment,
+                    measurements=list(c.measurement_summaries),
+                    physics_caption=" · ".join(phys_parts),
+                )
+            )
+        return figures
+
+    def export_report_pdf(self, path: str | Path | None = None) -> Path | None:
+        if path is None:
+            chosen, _ = QFileDialog.getSaveFileName(
+                self, "Export Clinical Radiology Report (PDF)", "neuroview_report.pdf", "PDF Documents (*.pdf)"
+            )
+            if not chosen:
+                return None
+            path = chosen
+        cfg: ReportConfig = self.report_panel.build_config()
+        figs = self._build_report_figures()
+        out = generate_pdf_report(
+            path,
+            cfg,
+            self._primary_study(),
+            self._all_series(),
+            figs,
+            self.measurement_store.items,
+            detection_output=self._last_detection,
+        )
+        self.report_panel.status_lbl.setText(f"Saved PDF ({cfg.page_size}, {cfg.grid_layout}): {out.name}")
+        self.log(f"Exported PDF clinical report to {out}")
+        return out
+
+    def export_report_docx(self, path: str | Path | None = None) -> Path | None:
+        if path is None:
+            chosen, _ = QFileDialog.getSaveFileName(
+                self, "Export Clinical Radiology Report (DOCX)", "neuroview_report.docx", "Word Documents (*.docx)"
+            )
+            if not chosen:
+                return None
+            path = chosen
+        cfg: ReportConfig = self.report_panel.build_config()
+        figs = self._build_report_figures()
+        out = generate_docx_report(
+            path,
+            cfg,
+            self._primary_study(),
+            self._all_series(),
+            figs,
+            self.measurement_store.items,
+            detection_output=self._last_detection,
+        )
+        self.report_panel.status_lbl.setText(f"Saved DOCX ({cfg.page_size}, {cfg.grid_layout}): {out.name}")
+        self.log(f"Exported DOCX clinical report to {out}")
+        return out
+
+    # ------------------------------------------------------------------
     # ML Image Processing & Detection Integration
     # ------------------------------------------------------------------
-    def _set_ml_processors(self, proc_ids: list[str]) -> None:
+    def _set_ml_processors(
+        self,
+        proc_ids: list[str],
+        proc_params: dict[str, dict[str, float]] | None = None,
+    ) -> None:
         self._enabled_processor_ids = list(proc_ids)
+        if proc_params is not None:
+            self._processor_params = {k: dict(v) for k, v in proc_params.items()}
+        params_snap = {k: dict(v) for k, v in self._processor_params.items()}
         fn = (
-            (lambda arr, ids=list(proc_ids): self.ml_registry.run_processors(arr, ids))
+            (lambda arr, ids=list(proc_ids), p=params_snap: self.ml_registry.run_processors(arr, ids, p))
             if proc_ids
             else None
         )
@@ -745,7 +1121,15 @@ class MainWindow(QMainWindow):
             f"ML Filter: {', '.join(proc_ids)}" if proc_ids else "ML: Idle"
         )
 
+    def _jump_to_ml_finding(self, slice_index: int) -> None:
+        if self._cine_timer.isActive():
+            self._set_cine_playing(False)
+        self.active_viewport.set_slice_index(slice_index)
+
     def run_ml_detector(self, detector_id: str, sensitivity: float, full_volume: bool = False) -> None:
+        if self._cine_timer.isActive():
+            self._set_cine_playing(False)
+
         ser = self.active_viewport.series
         sl = self.active_viewport.current_slice
         if ser is None or sl is None:
@@ -761,7 +1145,9 @@ class MainWindow(QMainWindow):
         try:
             if full_volume:
                 imgs = [
-                    self.ml_registry.run_processors(s.pixel_array, self._enabled_processor_ids)
+                    self.ml_registry.run_processors(
+                        s.pixel_array, self._enabled_processor_ids, self._processor_params
+                    )
                     if self._enabled_processor_ids
                     else s.pixel_array
                     for s in ser.slices
@@ -774,7 +1160,9 @@ class MainWindow(QMainWindow):
                 )
             else:
                 img = (
-                    self.ml_registry.run_processors(sl.pixel_array, self._enabled_processor_ids)
+                    self.ml_registry.run_processors(
+                        sl.pixel_array, self._enabled_processor_ids, self._processor_params
+                    )
                     if self._enabled_processor_ids
                     else sl.pixel_array
                 )
@@ -787,7 +1175,7 @@ class MainWindow(QMainWindow):
                 )
         except Exception as exc:
             self.log(f"ML Detector failed safely: {exc}")
-            self.status_ml_lbl.setText("ML: Error (see log)")
+            self.status_ml_lbl.setText("ML: Error")
             return
 
         self._last_detection = result
@@ -797,6 +1185,7 @@ class MainWindow(QMainWindow):
         self.status_ml_lbl.setText(
             f"ML: {len(result.findings)} finding(s) ({result.runtime_ms:.0f} ms)"
         )
+        self._refresh_report_panel()
         self.log(f"{result.detector_name}: {len(result.findings)} finding(s) in {result.runtime_ms:.1f} ms.")
 
     def clear_ml_detections(self) -> None:
@@ -805,6 +1194,7 @@ class MainWindow(QMainWindow):
         for vp in self.viewports:
             vp.set_detection_output(None)
         self.status_ml_lbl.setText("ML: Idle")
+        self._refresh_report_panel()
 
     def _set_ml_opacity(self, opacity: float) -> None:
         for vp in self.viewports:
@@ -849,42 +1239,6 @@ class MainWindow(QMainWindow):
             self.log(f"Exported ML report to {path}")
 
     # ------------------------------------------------------------------
-    # Command Palette (Ctrl+Shift+P)
-    # ------------------------------------------------------------------
-    def open_command_palette(self) -> None:
-        commands = [
-            PaletteCommand("open_folder", "Open DICOM Folder", "File", "Ctrl+O", self.open_dicom_folder),
-            PaletteCommand("demo", "Load Philips Ingenia 3T Demo Study", "File", "", self.load_philips_demo),
-            PaletteCommand("lay_1x1", "Switch Layout: 1×1 Single", "Layout", "Alt+1", lambda: self.set_layout_mode("1x1")),
-            PaletteCommand("lay_1x2", "Switch Layout: 1×2 Dual + Localizer", "Layout", "Alt+2", lambda: self.set_layout_mode("1x2")),
-            PaletteCommand("lay_2x2", "Switch Layout: 2×2 Quad", "Layout", "Alt+3", lambda: self.set_layout_mode("2x2")),
-            PaletteCommand("lay_mpr", "Switch Layout: Synchronized 3D + MPR", "Layout", "Alt+4", lambda: self.set_layout_mode("mpr3d")),
-            PaletteCommand("tool_wl", "Tool: Window / Level", "Tools", "W", lambda: self.set_active_tool(ViewerTool.WINDOW_LEVEL)),
-            PaletteCommand("tool_len", "Tool: Linear Distance (Ruler)", "Tools", "L", lambda: self.set_active_tool(ViewerTool.LENGTH)),
-            PaletteCommand("tool_ang", "Tool: 3-Point Angle", "Tools", "", lambda: self.set_active_tool(ViewerTool.ANGLE)),
-            PaletteCommand("tool_cobb", "Tool: 4-Point Cobb Angle", "Tools", "", lambda: self.set_active_tool(ViewerTool.COBB_ANGLE)),
-            PaletteCommand("tool_ell", "Tool: Ellipse ROI (Area/Mean/SD)", "Tools", "E", lambda: self.set_active_tool(ViewerTool.ELLIPSE)),
-            PaletteCommand("tool_poly", "Tool: Polygon / Freehand ROI", "Tools", "", lambda: self.set_active_tool(ViewerTool.POLYGON)),
-            PaletteCommand("tool_loupe", "Tool: Magnifier Loupe", "Tools", "G", lambda: self.set_active_tool(ViewerTool.LOUPE)),
-            PaletteCommand("ml_lesion", "Run ML Focal Hyperintensity Detector (Slice)", "ML", "", lambda: self.run_ml_detector("hyperintense_lesion", 0.55, False)),
-            PaletteCommand("ml_lesion3d", "Run ML Focal Hyperintensity Detector (Full 3D)", "ML", "", lambda: self.run_ml_detector("hyperintense_lesion", 0.55, True)),
-            PaletteCommand("ml_tissue", "Run ML Multi-Class Tissue Segmenter", "ML", "", lambda: self.run_ml_detector("tissue_segmenter", 0.50, False)),
-            PaletteCommand("auto_wl", "Auto Window / Level", "View", "A", self.auto_window_active),
-            PaletteCommand("invert", "Invert Grayscale", "View", "I", self.invert_active_view),
-            PaletteCommand("reset", "Reset Active Viewport", "View", "R", self.reset_active_view),
-            PaletteCommand("cine", "Play / Pause Cine Loop", "View", "Space", self.toggle_cine),
-            PaletteCommand("theme", "Toggle Dark / Light Theme", "View", "", self.toggle_theme),
-            PaletteCommand("sidebar", "Toggle Sidebar", "View", "Ctrl+B", self.toggle_sidebar),
-            PaletteCommand("bottom", "Toggle Bottom Output & Tags Panel", "View", "Ctrl+`", self.toggle_bottom_panel),
-            PaletteCommand("tags", "Open DICOM & Philips Tag Inspector", "View", "", lambda: self._open_sidebar_panel(4)),
-            PaletteCommand("snap", "Export Viewport Snapshot (PNG)", "Export", "", self.export_snapshot),
-        ]
-        dlg = CommandPaletteDialog(commands, parent=self)
-        top_center = self.mapToGlobal(self.rect().topLeft())
-        dlg.move(top_center.x() + (self.width() - dlg.width()) // 2, top_center.y() + 64)
-        dlg.exec()
-
-    # ------------------------------------------------------------------
     # Drag & Drop DICOM Folder/Files
     # ------------------------------------------------------------------
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
@@ -899,6 +1253,8 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:  # type: ignore[override]
         self._cine_timer.stop()
+        if self._load_worker is not None:
+            self._load_worker.cancel()
         if self._load_thread is not None and self._load_thread.isRunning():
             self._load_thread.quit()
             self._load_thread.wait(2000)

@@ -50,7 +50,6 @@ class ExplorerPanel(QWidget):
     cine_toggled = Signal(bool)
     cine_fps_changed = Signal(int)
     open_folder_requested = Signal()
-    load_demo_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -62,20 +61,12 @@ class ExplorerPanel(QWidget):
         title.setObjectName("PanelTitle")
         layout.addWidget(title)
 
-        # Quick Open / Demo buttons
-        btn_row = QHBoxLayout()
-        btn_row.setSpacing(4)
+        # Quick Open DICOM button
         open_btn = QPushButton("Open DICOM")
         open_btn.setObjectName("PrimaryButton")
         open_btn.setIcon(get_icon("folder", "#FFFFFF", 14))
         open_btn.clicked.connect(self.open_folder_requested.emit)
-        demo_btn = QPushButton("Philips Demo")
-        demo_btn.setIcon(get_icon("sparkle_demo", "#FFD600", 14))
-        demo_btn.setToolTip("Generate & load a synthetic Philips Ingenia 3T multi-series MRI study")
-        demo_btn.clicked.connect(self.load_demo_requested.emit)
-        btn_row.addWidget(open_btn)
-        btn_row.addWidget(demo_btn)
-        layout.addLayout(btn_row)
+        layout.addWidget(open_btn)
 
         # Movie / Cine Tool card (inspired by reference viewer)
         movie_box = QGroupBox("Movie / Cine Tool")

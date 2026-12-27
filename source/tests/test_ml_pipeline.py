@@ -64,3 +64,20 @@ def test_ml_processors_and_detectors_on_philips_flair(tmp_path: Path) -> None:
     o_res = onnx_det.detect_slice(sl.pixel_array, slice_index=0, series_uid=flair.series_instance_uid)
     assert o_res.findings == []
     assert "onnx" in o_res.notes.lower()
+
+    # Test every processor exposes parameter specs and honors custom parameter values
+    for proc in reg.processors:
+        assert len(proc.param_specs) >= 1
+    custom = reg.run_processors(
+        sl.pixel_array,
+        ["bias_field", "clahe", "denoise", "sharpen"],
+        processor_params={
+            "bias_field": {"sigma": 16.0, "bg_percentile": 20.0},
+            "clahe": {"strength": 0.75, "window_size": 19.0},
+            "denoise": {"sigma_spatial": 1.8, "edge_percentile": 90.0},
+            "sharpen": {"amount": 1.1, "sigma": 1.5},
+        },
+    )
+    assert custom.shape == sl.pixel_array.shape
+    assert np.all(np.isfinite(custom))
+

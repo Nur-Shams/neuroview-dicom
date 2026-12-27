@@ -13,20 +13,22 @@ class ActivityBar(QWidget):
 
     panel_selected = Signal(int)
     toggle_sidebar_requested = Signal()
-    command_palette_requested = Signal()
-    theme_toggle_requested = Signal()
 
     ITEMS = (
-        (0, "folder", "Study & Series Explorer (Ctrl+Shift+E)"),
-        (1, "measure_list", "Measurements & Annotations (Ctrl+Shift+M)"),
-        (2, "mpr_3d", "2D Layouts, Localizer & 3D MPR (Ctrl+Shift+3)"),
-        (3, "ml", "ML Processing & Detection Studio (Ctrl+Shift+A)"),
-        (4, "tags", "DICOM & Philips Tag Inspector (Ctrl+Shift+T)"),
+        (0, "folder", "Study & Series Explorer"),
+        (1, "measure_list", "Measurements & Annotations"),
+        (2, "mpr_3d", "2D Layouts, Localizer & 3D MPR"),
+        (3, "ml", "ML & Image Processing Studio"),
+        (4, "tags", "DICOM & Philips Tag Inspector"),
+        (5, "report", "Documentation & Report Generator (PDF / DOCX)"),
     )
+    REPORT_INDEX = 5
+    SETTINGS_INDEX = 6
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("ActivityBar")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setFixedWidth(48)
 
         layout = QVBoxLayout(self)
@@ -39,36 +41,29 @@ class ActivityBar(QWidget):
         self._active_idx = 0
 
         for idx, icon_name, tooltip in self.ITEMS:
-            btn = QToolButton(self)
-            btn.setObjectName("ActivityButton")
-            btn.setIcon(get_icon(icon_name, "#D4D4D4", 22))
-            btn.setIconSize(QSize(22, 22))
-            btn.setToolTip(tooltip)
-            btn.setCheckable(True)
-            btn.clicked.connect(lambda _=False, i=idx: self._on_button_clicked(i))
-            self._group.addButton(btn, idx)
-            self._buttons[idx] = btn
+            btn = self._make_button(idx, icon_name, tooltip, 22)
             layout.addWidget(btn)
 
         self._buttons[0].setChecked(True)
         layout.addStretch()
 
-        # Bottom utility icons: Command Palette & Theme toggle
-        cmd_btn = QToolButton(self)
-        cmd_btn.setObjectName("ActivityButton")
-        cmd_btn.setIcon(get_icon("command", "#B0B0B0", 20))
-        cmd_btn.setIconSize(QSize(20, 20))
-        cmd_btn.setToolTip("Command Palette (Ctrl+Shift+P)")
-        cmd_btn.clicked.connect(self.command_palette_requested.emit)
-        layout.addWidget(cmd_btn)
+        # Bottom Settings & Preferences gear icon
+        settings_btn = self._make_button(
+            self.SETTINGS_INDEX, "settings", "Settings & Preferences (Ctrl+,)", 22
+        )
+        layout.addWidget(settings_btn)
 
-        theme_btn = QToolButton(self)
-        theme_btn.setObjectName("ActivityButton")
-        theme_btn.setIcon(get_icon("theme", "#B0B0B0", 20))
-        theme_btn.setIconSize(QSize(20, 20))
-        theme_btn.setToolTip("Toggle Dark / Light Theme")
-        theme_btn.clicked.connect(self.theme_toggle_requested.emit)
-        layout.addWidget(theme_btn)
+    def _make_button(self, idx: int, icon_name: str, tooltip: str, size: int) -> QToolButton:
+        btn = QToolButton(self)
+        btn.setObjectName("ActivityButton")
+        btn.setIcon(get_icon(icon_name, "#D4D4D4", size))
+        btn.setIconSize(QSize(size, size))
+        btn.setToolTip(tooltip)
+        btn.setCheckable(True)
+        btn.clicked.connect(lambda _=False, i=idx: self._on_button_clicked(i))
+        self._group.addButton(btn, idx)
+        self._buttons[idx] = btn
+        return btn
 
     def _on_button_clicked(self, idx: int) -> None:
         if idx == self._active_idx:

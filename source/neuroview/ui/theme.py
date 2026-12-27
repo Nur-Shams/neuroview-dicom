@@ -58,7 +58,7 @@ QToolBar {
     background-color: #252526;
     border-bottom: 1px solid #1A1A1A;
     spacing: 3px;
-    padding: 4px 6px;
+    padding: 3px 6px;
 }
 QToolBar::separator {
     width: 1px;
@@ -70,7 +70,7 @@ QToolButton {
     color: #CCCCCC;
     border: 1px solid transparent;
     border-radius: 4px;
-    padding: 4px 6px;
+    padding: 2px 4px;
     min-width: 24px;
     min-height: 24px;
 }
@@ -110,14 +110,18 @@ QToolButton#ActivityButton:checked {
     border-left: 2px solid #007ACC;
 }
 
-/* === Side Panel & Bottom Panel === */
-QWidget#SideBar, QWidget#BottomPanel {
+/* === Side Panel === */
+QWidget#SideBar, QWidget#SideBarContent {
     background-color: #252526;
     border-right: 1px solid #1B1B1B;
 }
-QWidget#BottomPanel {
-    border-top: 1px solid #3C3C3C;
-    border-right: none;
+QWidget#SideBarContent {
+    border: none;
+}
+QFrame#ParamSubPanel {
+    background-color: #252528;
+    border-left: 2px solid #007ACC;
+    border-radius: 3px;
 }
 QLabel#PanelTitle {
     color: #BBBBBB;
@@ -195,7 +199,7 @@ QPushButton#DangerButton:hover {
 }
 
 /* === Inputs, Combos, Sliders === */
-QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {
+QLineEdit, QPlainTextEdit, QComboBox, QSpinBox, QDoubleSpinBox {
     background-color: #3C3C3C;
     color: #E0E0E0;
     border: 1px solid #4A4A50;
@@ -203,7 +207,7 @@ QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {
     padding: 4px 7px;
     min-height: 22px;
 }
-QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {
+QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {
     border: 1px solid #007ACC;
     background-color: #333337;
 }
@@ -270,27 +274,10 @@ QHeaderView::section {
     font-size: 11px;
 }
 
-/* === Tabs (VS Code Editor Tabs) === */
-QTabWidget::pane {
+/* === ScrollArea === */
+QScrollArea {
+    background: transparent;
     border: none;
-    background-color: #1E1E1E;
-}
-QTabBar::tab {
-    background-color: #2D2D2D;
-    color: #969696;
-    padding: 6px 14px;
-    border-right: 1px solid #252526;
-    border-top: 2px solid transparent;
-    font-size: 12px;
-}
-QTabBar::tab:selected {
-    background-color: #1E1E1E;
-    color: #FFFFFF;
-    border-top: 2px solid #007ACC;
-}
-QTabBar::tab:hover:!selected {
-    background-color: #323233;
-    color: #CCCCCC;
 }
 
 /* === Splitters & Scrollbars === */
@@ -366,13 +353,6 @@ QCheckBox::indicator:checked, QRadioButton::indicator:checked {
     background-color: #007ACC;
     border-color: #007ACC;
 }
-
-/* === Command Palette === */
-QDialog#CommandPalette {
-    background-color: #252526;
-    border: 1px solid #007ACC;
-    border-radius: 6px;
-}
 """
 
 LIGHT_THEME_QSS = """
@@ -408,14 +388,14 @@ QToolBar {
     background-color: #EFEFEF;
     border-bottom: 1px solid #D4D4D4;
     spacing: 3px;
-    padding: 4px 6px;
+    padding: 3px 6px;
 }
 QToolButton {
     background: transparent;
     color: #333333;
     border: 1px solid transparent;
     border-radius: 4px;
-    padding: 4px 6px;
+    padding: 2px 4px;
     min-width: 24px;
     min-height: 24px;
 }
@@ -436,13 +416,28 @@ QToolButton#ActivityButton {
     min-width: 46px;
     min-height: 44px;
 }
+QToolButton#ActivityButton:hover {
+    background-color: #3A3A3D;
+}
 QToolButton#ActivityButton:checked {
     background-color: #1E1E1E;
     border-left: 2px solid #007ACC;
 }
-QWidget#SideBar, QWidget#BottomPanel {
+QWidget#SideBar, QWidget#SideBarContent {
     background-color: #F3F3F3;
     border-right: 1px solid #D4D4D4;
+}
+QWidget#SideBarContent {
+    border: none;
+}
+QFrame#ParamSubPanel {
+    background-color: #F5F7FA;
+    border-left: 2px solid #007ACC;
+    border-radius: 3px;
+}
+QScrollArea {
+    background: transparent;
+    border: none;
 }
 QLabel#PanelTitle {
     color: #444444;
@@ -481,12 +476,74 @@ QPushButton#PrimaryButton {
     border-color: #0063A5;
     color: #FFFFFF;
 }
-QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {
+QPushButton#DangerButton {
+    background-color: #D32F2F;
+    border: 1px solid #B71C1C;
+    color: #FFFFFF;
+}
+QLineEdit, QPlainTextEdit, QComboBox, QSpinBox, QDoubleSpinBox {
     background-color: #FFFFFF;
     color: #222222;
     border: 1px solid #C8C8C8;
     border-radius: 4px;
     padding: 4px 7px;
+}
+QSlider::groove:horizontal {
+    height: 4px;
+    background: #D0D0D0;
+    border-radius: 2px;
+}
+QSlider::sub-page:horizontal {
+    background: #007ACC;
+    border-radius: 2px;
+}
+QSlider::handle:horizontal {
+    background: #FFFFFF;
+    border: 1px solid #007ACC;
+    width: 12px;
+    height: 12px;
+    margin: -4px 0;
+    border-radius: 6px;
+}
+QCheckBox::indicator, QRadioButton::indicator {
+    width: 14px;
+    height: 14px;
+    border: 1px solid #999999;
+    background-color: #FFFFFF;
+    border-radius: 3px;
+}
+QRadioButton::indicator {
+    border-radius: 7px;
+}
+QCheckBox::indicator:checked, QRadioButton::indicator:checked {
+    background-color: #007ACC;
+    border-color: #007ACC;
+}
+QScrollBar:vertical {
+    background: #EDEDED;
+    width: 10px;
+}
+QScrollBar::handle:vertical {
+    background: #B8B8B8;
+    min-height: 24px;
+    border-radius: 4px;
+    margin: 2px;
+}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+    height: 0px;
+}
+QScrollBar:horizontal {
+    background: #EDEDED;
+    height: 10px;
+}
+QScrollBar::handle:horizontal {
+    background: #B8B8B8;
+    min-width: 24px;
+    border-radius: 4px;
+    margin: 2px;
+}
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
+    width: 0px;
 }
 QTreeWidget, QListWidget, QTableWidget {
     background-color: #FFFFFF;

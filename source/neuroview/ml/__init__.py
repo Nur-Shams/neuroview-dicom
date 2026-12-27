@@ -6,6 +6,7 @@ from neuroview.ml.base import (
     DetectionFinding,
     DetectionOutput,
     MLPipelineRegistry,
+    ProcessorParamSpec,
 )
 from neuroview.ml.detectors import (
     HyperintenseLesionDetector,
@@ -15,18 +16,26 @@ from neuroview.ml.detectors import (
 from neuroview.ml.processors import (
     BiasFieldCorrector,
     CLAHEEnhancer,
+    EdgeGradientHighlighter,
     EdgePreservingDenoiser,
+    GammaContrastEnhancer,
+    IntensityThresholdMaskProcessor,
+    MorphologicalFilterProcessor,
     UnsharpEnhancer,
 )
 
 
 def create_default_registry() -> MLPipelineRegistry:
-    """Create the default registry preloaded with built-in MRI processors and detectors."""
+    """Create the default registry preloaded with industry-standard medical image processors and detectors."""
     reg = MLPipelineRegistry()
     reg.register_processor(BiasFieldCorrector())
     reg.register_processor(CLAHEEnhancer())
     reg.register_processor(EdgePreservingDenoiser())
     reg.register_processor(UnsharpEnhancer())
+    reg.register_processor(GammaContrastEnhancer())
+    reg.register_processor(IntensityThresholdMaskProcessor())
+    reg.register_processor(EdgeGradientHighlighter())
+    reg.register_processor(MorphologicalFilterProcessor())
 
     reg.register_detector(HyperintenseLesionDetector())
     reg.register_detector(TissueMultiOtsuSegmenter())
@@ -40,10 +49,15 @@ __all__ = [
     "DetectionFinding",
     "DetectionOutput",
     "MLPipelineRegistry",
+    "ProcessorParamSpec",
     "BiasFieldCorrector",
     "CLAHEEnhancer",
     "EdgePreservingDenoiser",
     "UnsharpEnhancer",
+    "GammaContrastEnhancer",
+    "IntensityThresholdMaskProcessor",
+    "EdgeGradientHighlighter",
+    "MorphologicalFilterProcessor",
     "HyperintenseLesionDetector",
     "TissueMultiOtsuSegmenter",
     "ONNXDetectorAdapter",

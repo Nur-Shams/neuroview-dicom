@@ -7,11 +7,13 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QFileDialog,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QPushButton,
+    QScrollArea,
     QSlider,
     QTableWidget,
     QTableWidgetItem,
@@ -19,15 +21,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from neuroview.ml.base import DetectionFinding, DetectionOutput, MLPipelineRegistry
+from neuroview.ml.base import DetectionFinding, DetectionOutput, MLPipelineRegistry, ProcessorParamSpec
 from neuroview.ml.detectors import ONNXDetectorAdapter
 from neuroview.ui.icons import get_icon
 
 
 class MLStudioPanel(QWidget):
-    """Modular ML preprocessing, segmentation, and detection workspace panel."""
+    """Modular ML preprocessing (with per-tool parameters), segmentation, and detection panel."""
 
-    processors_changed = Signal(list)  # list[str] of enabled processor IDs
+    processors_changed = Signal(list, dict)  # (list[str] enabled IDs, dict[str, dict[str, float]] params)
     run_detector_slice = Signal(str, float)  # (detector_id, sensitivity)
     run_detector_volume = Signal(str, float)  # (detector_id, sensitivity)
     clear_detections_requested = Signal()
@@ -40,26 +42,86 @@ class MLStudioPanel(QWidget):
         super().__init__(parent)
         self.registry = registry
         self._proc_checks: dict[str, QCheckBox] = {}
+        self._proc_param_boxes: dict[str, QWidget] = {}
+        self._proc_param_values: dict[str, dict[str, float]] = {}
+        self._proc_param_sliders: dict[tuple[str, str], tuple[QSlider, QLabel, ProcessorParamSpec]] = {}
         self._last_output: DetectionOutput | None = None
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(6, 0, 6, 8)
-        layout.setSpacing(6)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
 
         title = QLabel("ML PROCESSING & DETECTION")
         title.setObjectName("PanelTitle")
-        layout.addWidget(title)
+        outer.addWidget(title)
 
-        # 1. Real-Time Preprocessing Pipeline
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.viewport().setAutoFillBackground(False)
+        outer.addWidget(scroll, 1)
+
+        content = QWidget()
+        content.setObjectName("SideBarContent")
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(6, 4, 6, 8)
+        layout.setSpacing(6)
+        scroll.setWidget(content)
+
+        # 1. Real-Time Preprocessing Pipeline with Per-Tool Expandable Parameters
         proc_box = QGroupBox("Image Preprocessing Pipeline")
         pl = QVBoxLayout(proc_box)
-        pl.setSpacing(4)
+        pl.setContentsMargins(6, 8, 6, 6)
+        pl.setSpacing(5)
         for proc in self.registry.processors:
-            cb = QCheckBox(proc.name)
+            cb = QCheckBox(proc.name.replace("&", "&&"))
             cb.setToolTip(proc.description)
-            cb.toggled.connect(self._emit_processors)
             self._proc_checks[proc.id] = cb
+            self._proc_param_values[proc.id] = {}
             pl.addWidget(cb)
+
+            # Indented parameter container shown directly beneath the tool when enabled
+            param_box = QFrame()
+            param_box.setObjectName("ParamSubPanel")
+            param_box.setVisible(False)
+            param_l = QVBoxLayout(param_box)
+            param_l.setContentsMargins(12, 4, 4, 6)
+            param_l.setSpacing(4)
+
+            for spec in proc.param_specs:
+                self._proc_param_values[proc.id][spec.key] = spec.default
+                row = QHBoxLayout()
+                row.setSpacing(5)
+                lbl = QLabel(f"{spec.label}:")
+                lbl.setStyleSheet("font-size: 11px;")
+                lbl.setMinimumWidth(84)
+
+                steps = max(1, int(round((spec.max_val - spec.min_val) / max(spec.step, 1e-6))))
+                init_pos = int(round((spec.default - spec.min_val) / max(spec.step, 1e-6)))
+                slider = QSlider(Qt.Orientation.Horizontal)
+                slider.setRange(0, steps)
+                slider.setValue(max(0, min(steps, init_pos)))
+
+                val_lbl = QLabel(self._format_param(spec.default, spec))
+                val_lbl.setFixedWidth(44)
+                val_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                val_lbl.setStyleSheet("font-size: 10px;")
+
+                slider.valueChanged.connect(
+                    lambda pos, pid=proc.id, sp=spec, vl=val_lbl: self._on_param_slider_changed(pid, sp, pos, vl)
+                )
+                row.addWidget(lbl)
+                row.addWidget(slider, 1)
+                row.addWidget(val_lbl)
+                param_l.addLayout(row)
+                self._proc_param_sliders[(proc.id, spec.key)] = (slider, val_lbl, spec)
+
+            self._proc_param_boxes[proc.id] = param_box
+            pl.addWidget(param_box)
+
+            cb.toggled.connect(lambda checked, pid=proc.id: self._on_processor_toggled(pid, checked))
+
         layout.addWidget(proc_box)
 
         # 2. ML Detection / Segmentation Runner
@@ -134,6 +196,7 @@ class MLStudioPanel(QWidget):
         layout.addWidget(self.status_lbl)
 
         self.table = QTableWidget(0, 4)
+        self.table.setMinimumHeight(140)
         self.table.setHorizontalHeaderLabels(["Finding", "Sl", "Conf", "Area"])
         self.table.setAlternatingRowColors(True)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -153,9 +216,42 @@ class MLStudioPanel(QWidget):
 
         self._on_detector_changed(0)
 
+    @staticmethod
+    def _format_param(value: float, spec: ProcessorParamSpec) -> str:
+        if spec.decimals == 0:
+            return f"{int(round(value))}{spec.suffix}"
+        return f"{value:.{spec.decimals}f}{spec.suffix}"
+
+    def _on_processor_toggled(self, proc_id: str, checked: bool) -> None:
+        box = self._proc_param_boxes.get(proc_id)
+        if box is not None and self.registry.get_processor(proc_id) is not None:
+            proc = self.registry.get_processor(proc_id)
+            box.setVisible(checked and bool(proc and proc.param_specs))
+        self._emit_processors()
+
+    def _on_param_slider_changed(
+        self, proc_id: str, spec: ProcessorParamSpec, pos: int, val_lbl: QLabel
+    ) -> None:
+        val = min(spec.max_val, max(spec.min_val, spec.min_val + pos * spec.step))
+        self._proc_param_values.setdefault(proc_id, {})[spec.key] = val
+        val_lbl.setText(self._format_param(val, spec))
+        if self._proc_checks[proc_id].isChecked():
+            self._emit_processors()
+
+    def get_processor_params(self) -> dict[str, dict[str, float]]:
+        return {pid: dict(vals) for pid, vals in self._proc_param_values.items()}
+
+    def set_processor_param(self, proc_id: str, key: str, value: float) -> None:
+        entry = self._proc_param_sliders.get((proc_id, key))
+        if entry is None:
+            return
+        slider, _, spec = entry
+        pos = int(round((value - spec.min_val) / max(spec.step, 1e-6)))
+        slider.setValue(max(slider.minimum(), min(slider.maximum(), pos)))
+
     def _emit_processors(self) -> None:
         enabled = [pid for pid, cb in self._proc_checks.items() if cb.isChecked()]
-        self.processors_changed.emit(enabled)
+        self.processors_changed.emit(enabled, self.get_processor_params())
 
     def _on_detector_changed(self, idx: int) -> None:
         det_id = self.detector_combo.itemData(idx)

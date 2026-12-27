@@ -79,3 +79,49 @@ def test_measurements_math_undo_redo_and_export(tmp_path: Path) -> None:
     assert csv_path.exists() and "length" in csv_path.read_text(encoding="utf-8")
     parsed = json.loads(json_path.read_text(encoding="utf-8"))
     assert len(parsed) == 7
+
+
+def test_per_slice_history_depth_and_slice_markers() -> None:
+    sl = _make_dummy_slice()
+    store = MeasurementStore(history_depth=2)
+
+    # Create annotations on slice 0 and slice 3
+    m0_a = store.create(MeasurementKind.LENGTH, "SER-1", 0, [(5.0, 5.0), (25.0, 5.0)], sl, color="#00E5FF")
+    m0_b = store.create(MeasurementKind.ELLIPSE, "SER-1", 0, [(20.0, 20.0), (40.0, 40.0)], sl, color="#26C6DA")
+    m0_c = store.create(MeasurementKind.PROBE, "SER-1", 0, [(25.0, 25.0)], sl, color="#00E676")
+    m3_a = store.create(MeasurementKind.ARROW, "SER-1", 3, [(10.0, 10.0), (30.0, 30.0)], sl, label="Focus", color="#FFD600")
+
+    # Annotated slice marker query returns color lists per slice
+    markers = store.get_annotated_slices("SER-1")
+    assert markers[0] == ["#00E5FF", "#26C6DA", "#00E676"]
+    assert markers[3] == ["#FFD600"]
+
+    # History depth = 2: slice 0 can undo at most 2 times without affecting slice 3
+    assert store.undo("SER-1", 0) is True
+    assert len(store.get_for_slice("SER-1", 0)) == 2
+    assert len(store.get_for_slice("SER-1", 3)) == 1
+    assert store.undo("SER-1", 0) is True
+    assert len(store.get_for_slice("SER-1", 0)) == 1
+    assert store.undo("SER-1", 0) is False  # capped at history_depth=2
+    assert store.redo("SER-1", 0) is True
+    assert len(store.get_for_slice("SER-1", 0)) == 2
+
+    # Slice 3 undo/redo is completely independent
+    assert store.undo("SER-1", 3) is True
+    assert len(store.get_for_slice("SER-1", 3)) == 0
+    assert len(store.get_for_slice("SER-1", 0)) == 2
+    assert store.redo("SER-1", 3) is True
+    assert len(store.get_for_slice("SER-1", 3)) == 1
+
+    # Editing label & color works and is undoable per slice
+    assert store.update_label(m0_a.id, "Lesion Diameter", sl) is True
+    assert "Lesion Diameter" in store.get_by_id(m0_a.id).summary_text  # type: ignore[union-attr]
+    assert store.update_color(m3_a.id, "#FF5252") is True
+    assert store.get_annotated_slices("SER-1")[3] == ["#FF5252"]
+    assert store.undo("SER-1", 3) is True
+    assert store.get_annotated_slices("SER-1")[3] == ["#FFD600"]
+
+    # Shrinking history_depth trims stacks cleanly
+    store.set_history_depth(1)
+    assert store.history_depth == 1
+

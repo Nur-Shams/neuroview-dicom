@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -22,13 +23,17 @@ class DicomTagEntry:
 
 @dataclass
 class SliceData:
-    """Represents a single 2D DICOM image frame with full spatial & clinical metadata."""
+    """Represents a single 2D DICOM image frame with full spatial & clinical metadata.
+
+    Supports both eager `pixel_array` construction and two-phase progressive / lazy
+    pixel decoding via `_pixel_loader` with thread-safe caching.
+    """
 
     sop_instance_uid: str
     file_path: str
     frame_index: int  # 0 for classic single-frame; 0..N-1 for Philips Enhanced MR multi-frame
     instance_number: int
-    pixel_array: np.ndarray  # 2D float32 calibrated/scaled pixel data (rows, cols)
+    pixel_array: np.ndarray | None = None  # 2D float32 calibrated/scaled pixel data (rows, cols)
 
     # Spatial geometry (LPS patient coordinate system, mm)
     pixel_spacing: tuple[float, float] = (1.0, 1.0)  # (row_spacing_mm, col_spacing_mm)
@@ -74,16 +79,93 @@ class SliceData:
     kvp: float | None = None
     exposure_mas: float | None = None
 
-    # Full searchable tag list (lazy or pre-populated)
-    tags: list[DicomTagEntry] = field(default_factory=list)
+    # Optional known dimensions before pixels are decoded
+    _rows_hint: int = field(default=0, repr=False)
+    _cols_hint: int = field(default=0, repr=False)
+
+    # Lazy pixel & tag loaders (thread-safe for Phase-2 progressive decoding)
+    _pixel_loader: Any = field(default=None, repr=False)
+    _pixel_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    _tags: list[DicomTagEntry] | None = field(default=None, repr=False)
+    _tags_loader: Any = field(default=None, repr=False)
     extra: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not hasattr(self, "_pixel_data"):
+            self._pixel_data: np.ndarray | None = None
+
+    @property
+    def is_pixel_loaded(self) -> bool:
+        return self._pixel_data is not None
+
+    def ensure_pixels_loaded(self) -> np.ndarray:
+        """Return float32 pixel array, decoding lazily on demand if Phase-2 hasn't reached this slice yet."""
+        if self._pixel_data is not None:
+            return self._pixel_data
+        with self._pixel_lock:
+            if self._pixel_data is None:
+                if callable(self._pixel_loader):
+                    arr = self._pixel_loader()
+                    self._pixel_data = arr
+                    self._rows_hint = int(arr.shape[0])
+                    self._cols_hint = int(arr.shape[1])
+                else:
+                    h = max(self._rows_hint, 1)
+                    w = max(self._cols_hint, 1)
+                    self._pixel_data = np.zeros((h, w), dtype=np.float32)
+        return self._pixel_data
+
+    @property  # type: ignore[no-redef]
+    def pixel_array(self) -> np.ndarray:
+        return self.ensure_pixels_loaded()
+
+    @pixel_array.setter
+    def pixel_array(self, value: np.ndarray | None) -> None:
+        if isinstance(value, property):
+            value = None
+        lock = self.__dict__.get("_pixel_lock")
+        if lock is not None:
+            with lock:
+                self._pixel_data = value
+                if value is not None:
+                    self._rows_hint = int(value.shape[0])
+                    self._cols_hint = int(value.shape[1])
+        else:
+            self._pixel_data = value
+            if value is not None:
+                self._rows_hint = int(value.shape[0])
+                self._cols_hint = int(value.shape[1])
+
+    @property
+    def tags(self) -> list[DicomTagEntry]:
+        if self._tags is None:
+            if callable(self._tags_loader):
+                try:
+                    self._tags = self._tags_loader()
+                except Exception:
+                    self._tags = []
+            else:
+                self._tags = []
+        return self._tags
+
+    @tags.setter
+    def tags(self, value: list[DicomTagEntry]) -> None:
+        self._tags = value
 
     @property
     def rows(self) -> int:
+        if self._pixel_data is not None:
+            return int(self._pixel_data.shape[0])
+        if self._rows_hint > 0:
+            return self._rows_hint
         return int(self.pixel_array.shape[0])
 
     @property
     def cols(self) -> int:
+        if self._pixel_data is not None:
+            return int(self._pixel_data.shape[1])
+        if self._cols_hint > 0:
+            return self._cols_hint
         return int(self.pixel_array.shape[1])
 
 

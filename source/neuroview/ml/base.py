@@ -69,12 +69,27 @@ class DetectionOutput:
         return text
 
 
+@dataclass(frozen=True)
+class ProcessorParamSpec:
+    """Metadata describing an adjustable parameter or threshold for an image processor."""
+
+    key: str
+    label: str
+    min_val: float
+    max_val: float
+    default: float
+    step: float = 0.1
+    decimals: int = 2
+    suffix: str = ""
+
+
 class BaseMLProcessor(ABC):
     """Base interface for image preprocessing / enhancement filters (2D float32 -> 2D float32)."""
 
     id: str = "base_processor"
     name: str = "Base Processor"
     description: str = ""
+    param_specs: tuple[ProcessorParamSpec, ...] = ()
 
     @abstractmethod
     def process(self, image: np.ndarray, **params: Any) -> np.ndarray:
@@ -155,10 +170,16 @@ class MLPipelineRegistry:
     def get_detector(self, det_id: str) -> BaseMLDetector | None:
         return self._detectors.get(det_id)
 
-    def run_processors(self, image: np.ndarray, processor_ids: list[str]) -> np.ndarray:
+    def run_processors(
+        self,
+        image: np.ndarray,
+        processor_ids: list[str],
+        processor_params: dict[str, dict[str, Any]] | None = None,
+    ) -> np.ndarray:
         out = image.astype(np.float32, copy=True)
         for pid in processor_ids:
             proc = self._processors.get(pid)
             if proc is not None:
-                out = proc.process(out)
+                kwargs = processor_params.get(pid, {}) if processor_params else {}
+                out = proc.process(out, **kwargs)
         return out

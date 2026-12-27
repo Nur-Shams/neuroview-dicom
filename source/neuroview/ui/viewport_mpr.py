@@ -5,15 +5,16 @@ from __future__ import annotations
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QMouseEvent, QPainter, QPen, QWheelEvent
-from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
+from neuroview.core.measurements import MeasurementStore
 from neuroview.core.models import SeriesData
 from neuroview.core.volume import Volume3D, VolumeRaycaster3D, build_volume_from_series
 from neuroview.core.windowing import apply_colormap, apply_window_level
 
 
 class _MPRPlaneWidget(QWidget):
-    """Single orthogonal MPR plane (Axial, Coronal, or Sagittal) with synced draggable crosshairs."""
+    """Single orthogonal MPR plane (Axial, Coronal, or Sagittal) with synced crosshairs and slice scrollbar."""
 
     crosshair_moved = Signal(int, int, int)  # (z, y, x)
     window_level_dragged = Signal(float, float)
@@ -23,6 +24,9 @@ class _MPRPlaneWidget(QWidget):
         "sagittal": ("SAGITTAL", "#FFAB40", ("H", "F", "A", "P")),
         "coronal": ("CORONAL", "#69F0AE", ("H", "F", "R", "L")),
     }
+    _SCROLLBAR_W = 4.0
+    _SCROLLBAR_RIGHT_PAD = 4.0
+    _SCROLLBAR_HIT_W = 14.0
 
     def __init__(self, plane: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -39,11 +43,18 @@ class _MPRPlaneWidget(QWidget):
         self.slab_thickness: int = 1
         self.slab_mode: str = "MIP"
         self.show_crosshairs: bool = True
+        self.show_slice_markers: bool = True
+        self._annotated_slices: dict[int, list[str]] = {}
 
         self._qimg: QImage | None = None
         self._img_rect: QRectF = QRectF()
         self._drag_mode: str | None = None
         self._last_pt: QPointF = QPointF()
+
+    def set_annotated_slices(self, annotated: dict[int, list[str]], show_markers: bool = True) -> None:
+        self._annotated_slices = annotated
+        self.show_slice_markers = show_markers
+        self.update()
 
     def set_state(
         self,
@@ -66,6 +77,16 @@ class _MPRPlaneWidget(QWidget):
         self.slab_mode = slab_mode
         self._rebuild_image()
         self.update()
+
+    def _plane_slice_index_and_total(self) -> tuple[int, int]:
+        if self.volume is None:
+            return (0, 0)
+        nz, ny, nx = self.volume.shape
+        if self.plane == "axial":
+            return (self.pos_zyx[0], nz)
+        if self.plane == "coronal":
+            return (self.pos_zyx[1], ny)
+        return (self.pos_zyx[2], nx)
 
     def _rebuild_image(self) -> None:
         if self.volume is None:
@@ -99,11 +120,11 @@ class _MPRPlaneWidget(QWidget):
         else:
             phys_w, phys_h = ny * dy, nz * dz
 
-        avail_w = max(self.width() - 16.0, 20.0)
-        avail_h = max(self.height() - 16.0, 20.0)
+        avail_w = max(self.width() - 34.0, 20.0)
+        avail_h = max(self.height() - 18.0, 20.0)
         scale = min(avail_w / max(phys_w, 1e-3), avail_h / max(phys_h, 1e-3))
         rw, rh = phys_w * scale, phys_h * scale
-        return QRectF((self.width() - rw) * 0.5, (self.height() - rh) * 0.5, rw, rh)
+        return QRectF((self.width() - 14.0 - rw) * 0.5, (self.height() - rh) * 0.5, rw, rh)
 
     def paintEvent(self, event) -> None:  # type: ignore[override]
         painter = QPainter(self)
@@ -125,7 +146,6 @@ class _MPRPlaneWidget(QWidget):
         nz, ny, nx = self.volume.shape
         z, y, x = self.pos_zyx
 
-        # Color-coded orthogonal crosshairs
         if self.show_crosshairs:
             if self.plane == "axial":
                 cx = self._img_rect.left() + (x / max(nx - 1, 1)) * self._img_rect.width()
@@ -135,7 +155,7 @@ class _MPRPlaneWidget(QWidget):
                 cx = self._img_rect.left() + (x / max(nx - 1, 1)) * self._img_rect.width()
                 cy = self._img_rect.top() + ((nz - 1 - z) / max(nz - 1, 1)) * self._img_rect.height()
                 v_col, h_col = QColor("#FFAB40"), QColor("#00E5FF")
-            else:  # sagittal
+            else:
                 cx = self._img_rect.left() + (y / max(ny - 1, 1)) * self._img_rect.width()
                 cy = self._img_rect.top() + ((nz - 1 - z) / max(nz - 1, 1)) * self._img_rect.height()
                 v_col, h_col = QColor("#69F0AE"), QColor("#00E5FF")
@@ -145,13 +165,11 @@ class _MPRPlaneWidget(QWidget):
             painter.setPen(QPen(h_col, 1.1, Qt.PenStyle.DashLine))
             painter.drawLine(QPointF(self._img_rect.left(), cy), QPointF(self._img_rect.right(), cy))
 
-        # Plane badge & slice readout
-        idx_map = {"axial": (z + 1, nz), "coronal": (y + 1, ny), "sagittal": (x + 1, nx)}
-        cur_i, tot_i = idx_map[self.plane]
+        cur_idx, tot_i = self._plane_slice_index_and_total()
         slab_txt = f"  [{self.slab_mode} {self.slab_thickness}sl]" if self.slab_thickness > 1 else ""
         painter.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
         painter.setPen(QColor(accent))
-        painter.drawText(10, 18, f"{title}  {cur_i}/{tot_i}{slab_txt}")
+        painter.drawText(10, 18, f"{title}  {cur_idx + 1}/{tot_i}{slab_txt}")
 
         # Edge orientation markers
         painter.setFont(QFont("Segoe UI", 9, QFont.Weight.DemiBold))
@@ -159,10 +177,62 @@ class _MPRPlaneWidget(QWidget):
         painter.drawText(self.width() // 2 - 4, 16, edges[0])
         painter.drawText(self.width() // 2 - 4, self.height() - 6, edges[1])
         painter.drawText(6, self.height() // 2 + 4, edges[2])
-        painter.drawText(self.width() - 16, self.height() // 2 + 4, edges[3])
+        painter.drawText(self.width() - 18, self.height() // 2 + 4, edges[3])
 
+        self._paint_scrollbar(painter, cur_idx, tot_i, QColor(accent))
+
+        painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.setPen(QPen(QColor(accent), 1))
         painter.drawRect(self.rect().adjusted(0, 0, -1, -1))
+
+    def _paint_scrollbar(self, painter: QPainter, cur_idx: int, total: int, accent: QColor) -> None:
+        if total <= 1:
+            return
+        bar_w = self._SCROLLBAR_W
+        bar_x = self.width() - bar_w - self._SCROLLBAR_RIGHT_PAD
+        bar_top = 28.0
+        bar_h = max(self.height() - 56.0, 20.0)
+
+        painter.fillRect(QRectF(bar_x, bar_top, bar_w, bar_h), QColor(255, 255, 255, 28))
+
+        frac = cur_idx / max(total - 1, 1)
+        thumb_h = max(16.0, bar_h / total)
+        thumb_y = bar_top + frac * (bar_h - thumb_h)
+        painter.fillRect(QRectF(bar_x, thumb_y, bar_w, thumb_h), accent)
+
+        # Annotated slice markers on Axial MPR plane
+        if self.plane == "axial" and self.show_slice_markers and self._annotated_slices:
+            for sl_idx, colors in self._annotated_slices.items():
+                if not (0 <= sl_idx < total):
+                    continue
+                s_frac = sl_idx / max(total - 1, 1)
+                my = bar_top + s_frac * (bar_h - thumb_h) + thumb_h * 0.5
+                mh = max(4.0, min(7.0, bar_h / max(total, 1) * 0.5))
+                mx = bar_x - 4.0
+                mw = bar_w + 4.0
+                seg_w = mw / max(len(colors), 1)
+                for c_i, hex_col in enumerate(colors):
+                    painter.setBrush(QColor(hex_col))
+                    painter.setPen(QPen(QColor(0, 0, 0, 180), 0.6))
+                    painter.drawRoundedRect(
+                        QRectF(mx + c_i * seg_w, my - mh * 0.5, max(seg_w, 2.5), mh), 1.0, 1.0
+                    )
+
+    def _scrub_scrollbar(self, y: float) -> None:
+        if self.volume is None:
+            return
+        bar_top = 26.0
+        bar_h = max(self.height() - 52.0, 20.0)
+        frac = max(0.0, min(1.0, (y - bar_top) / bar_h))
+        nz, ny, nx = self.volume.shape
+        z, cy, cx = self.pos_zyx
+        if self.plane == "axial":
+            z = int(round(frac * (nz - 1)))
+        elif self.plane == "coronal":
+            cy = int(round(frac * (ny - 1)))
+        else:
+            cx = int(round(frac * (nx - 1)))
+        self.crosshair_moved.emit(z, cy, cx)
 
     def _update_crosshair_from_pos(self, pt: QPointF) -> None:
         if self.volume is None or self._img_rect.width() <= 0 or self._img_rect.height() <= 0:
@@ -185,6 +255,10 @@ class _MPRPlaneWidget(QWidget):
     def mousePressEvent(self, event: QMouseEvent) -> None:
         self._last_pt = event.position()
         if event.button() == Qt.MouseButton.LeftButton:
+            if self.volume is not None and event.position().x() >= self.width() - self._SCROLLBAR_HIT_W:
+                self._drag_mode = "scrollbar"
+                self._scrub_scrollbar(event.position().y())
+                return
             self._drag_mode = "crosshair"
             self._update_crosshair_from_pos(event.position())
         elif event.button() == Qt.MouseButton.RightButton:
@@ -192,7 +266,9 @@ class _MPRPlaneWidget(QWidget):
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         pos = event.position()
-        if self._drag_mode == "crosshair":
+        if self._drag_mode == "scrollbar":
+            self._scrub_scrollbar(pos.y())
+        elif self._drag_mode == "crosshair":
             self._update_crosshair_from_pos(pos)
         elif self._drag_mode == "wl":
             dx = pos.x() - self._last_pt.x()
@@ -222,6 +298,10 @@ class _MPRPlaneWidget(QWidget):
 class Volume3DViewport(QWidget):
     """Interactive 360-degree rotatable 3D Volume Viewer (MIP, Shaded Surface, AvgIP, MinIP)."""
 
+    _ZOOMBAR_W = 4.0
+    _ZOOMBAR_RIGHT_PAD = 4.0
+    _ZOOMBAR_HIT_W = 14.0
+
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setMinimumSize(200, 200)
@@ -234,18 +314,16 @@ class Volume3DViewport(QWidget):
         self.colormap: str = "Bone"
 
         self._qimg: QImage | None = None
-        self._dragging: bool = False
+        self._drag_mode: str | None = None
         self._last_pt: QPointF = QPointF()
 
-        # Settle timer renders high-res frame shortly after drag stops
         self._hq_timer = QTimer(self)
         self._hq_timer.setSingleShot(True)
         self._hq_timer.setInterval(120)
         self._hq_timer.timeout.connect(lambda: self._render_frame(fast=False))
 
-        # Overlay quick-orientation preset bar (A / P / L / R / S / I)
         top_bar = QHBoxLayout()
-        top_bar.setContentsMargins(6, 4, 6, 4)
+        top_bar.setContentsMargins(6, 4, 18, 4)
         top_bar.setSpacing(3)
         self._title_lbl = QLabel("3D VOLUME")
         self._title_lbl.setStyleSheet("color: #CE93D8; font-weight: 700; font-size: 10px; background: transparent;")
@@ -313,6 +391,7 @@ class Volume3DViewport(QWidget):
 
     def paintEvent(self, event) -> None:  # type: ignore[override]
         painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         painter.fillRect(self.rect(), QColor("#04060A"))
 
@@ -320,30 +399,57 @@ class Volume3DViewport(QWidget):
             painter.setPen(QColor("#666666"))
             painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "3D Volume Renderer\n(Load a multi-slice series)")
         else:
-            avail_w = max(self.width() - 24.0, 20.0)
+            avail_w = max(self.width() - 36.0, 20.0)
             avail_h = max(self.height() - 48.0, 20.0)
             iw = max(float(self._qimg.width()), 1.0)
             ih = max(float(self._qimg.height()), 1.0)
             scale = min(avail_w / iw, avail_h / ih) * self.zoom
             w, h = iw * scale, ih * scale
-            rect = QRectF((self.width() - w) * 0.5, (self.height() - h) * 0.5 + 8.0, w, h)
+            rect = QRectF((self.width() - 14.0 - w) * 0.5, (self.height() - h) * 0.5 + 8.0, w, h)
             painter.drawImage(rect, self._qimg)
+
+        # Sleek 4px interactive zoom scrollbar on right edge
+        if self.raycaster is not None:
+            bar_w = self._ZOOMBAR_W
+            bar_x = self.width() - bar_w - self._ZOOMBAR_RIGHT_PAD
+            bar_top = 30.0
+            bar_h = max(self.height() - 56.0, 20.0)
+            painter.fillRect(QRectF(bar_x, bar_top, bar_w, bar_h), QColor(255, 255, 255, 28))
+            frac = 1.0 - (self.zoom - 0.4) / 2.6
+            thumb_h = 18.0
+            thumb_y = bar_top + max(0.0, min(1.0, frac)) * (bar_h - thumb_h)
+            painter.fillRect(QRectF(bar_x, thumb_y, bar_w, thumb_h), QColor("#CE93D8"))
 
         painter.setPen(QColor("#888888"))
         painter.setFont(QFont("Segoe UI", 8))
-        painter.drawText(8, self.height() - 6, "Drag to rotate 3D  ·  Scroll to zoom")
+        painter.drawText(8, self.height() - 6, f"Drag to rotate 3D  ·  Zoom {self.zoom:.2f}x")
+        painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.setPen(QPen(QColor("#CE93D8"), 1))
         painter.drawRect(self.rect().adjusted(0, 0, -1, -1))
 
+    def _scrub_zoom(self, y: float) -> None:
+        bar_top = 30.0
+        bar_h = max(self.height() - 56.0, 20.0)
+        frac = max(0.0, min(1.0, (y - bar_top) / bar_h))
+        self.zoom = float(np.clip(3.0 - frac * 2.6, 0.4, 3.0))
+        self.update()
+
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
-            self._dragging = True
+            if self.raycaster is not None and event.position().x() >= self.width() - self._ZOOMBAR_HIT_W:
+                self._drag_mode = "zoombar"
+                self._scrub_zoom(event.position().y())
+                return
+            self._drag_mode = "rotate"
             self._last_pt = event.position()
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
-        if not self._dragging or self.raycaster is None:
+        if self.raycaster is None or self._drag_mode is None:
             return
         pos = event.position()
+        if self._drag_mode == "zoombar":
+            self._scrub_zoom(pos.y())
+            return
         dx = pos.x() - self._last_pt.x()
         dy = pos.y() - self._last_pt.y()
         self._last_pt = pos
@@ -353,10 +459,12 @@ class Volume3DViewport(QWidget):
         self._hq_timer.start()
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
-        if self._dragging:
-            self._dragging = False
+        if self._drag_mode == "rotate":
+            self._drag_mode = None
             self._hq_timer.stop()
             self._render_frame(fast=False)
+        else:
+            self._drag_mode = None
 
     def wheelEvent(self, event: QWheelEvent) -> None:
         delta = event.angleDelta().y()
@@ -370,8 +478,12 @@ class MPR3DWorkspace(QWidget):
 
     status_message = Signal(str)
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, measurement_store: MeasurementStore | None = None, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self.measurement_store = measurement_store
+        self._series_uid: str | None = None
+        self.show_slice_markers: bool = True
+
         self.volume: Volume3D | None = None
         self.pos_zyx: tuple[int, int, int] = (0, 0, 0)
         self.window: float = 2000.0
@@ -385,8 +497,6 @@ class MPR3DWorkspace(QWidget):
         self.sagittal = _MPRPlaneWidget("sagittal", self)
         self.coronal = _MPRPlaneWidget("coronal", self)
         self.view_3d = Volume3DViewport(self)
-
-        from PySide6.QtWidgets import QSizePolicy
 
         for pane in (self.axial, self.sagittal, self.coronal, self.view_3d):
             pane.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
@@ -409,10 +519,12 @@ class MPR3DWorkspace(QWidget):
 
     def set_series(self, series: SeriesData | None) -> None:
         if series is None or series.num_slices == 0:
+            self._series_uid = None
             self.volume = None
             self.view_3d.set_volume(None)
             self._sync_planes()
             return
+        self._series_uid = series.series_instance_uid
         self.volume = build_volume_from_series(series)
         if self.volume is not None:
             nz, ny, nx = self.volume.shape
@@ -424,7 +536,19 @@ class MPR3DWorkspace(QWidget):
                 f"3D Volume built: {nx}×{ny}×{nz}  |  Voxel: "
                 f"{self.volume.spacing_mm[2]:.2f}×{self.volume.spacing_mm[1]:.2f}×{self.volume.spacing_mm[0]:.2f} mm"
             )
+        self.refresh_slice_markers()
         self._sync_planes()
+
+    def set_slice_markers_visible(self, visible: bool) -> None:
+        self.show_slice_markers = visible
+        self.refresh_slice_markers()
+
+    def refresh_slice_markers(self) -> None:
+        if self.measurement_store is not None and self._series_uid is not None:
+            annotated = self.measurement_store.get_annotated_slices(self._series_uid)
+        else:
+            annotated = {}
+        self.axial.set_annotated_slices(annotated, show_markers=self.show_slice_markers)
 
     def set_mpr_options(
         self,
