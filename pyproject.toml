@@ -30,13 +30,18 @@ dev = [
 ml = [
     "onnxruntime>=1.19.0",
 ]
+build = [
+    "build>=1.2.0",
+    "pyinstaller>=6.10.0",
+]
 
 [project.scripts]
 neuroview = "neuroview.app:main"
 
 [tool.setuptools.packages.find]
-where = ["src"]
+where = ["source"]
+include = ["neuroview*"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
-pythonpath = ["src"]
+testpaths = ["source/tests"]
+pythonpath = ["source"]

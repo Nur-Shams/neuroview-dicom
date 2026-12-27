@@ -42,29 +42,37 @@ neuroview-dicom/
 ├── pyproject.toml
 ├── README.md
 ├── LICENSE
-├── src/neuroview/
-│   ├── app.py                   # Crash-guarded Qt6 application entry point
-│   ├── core/                    # Headless imaging engine (zero Qt imports — Web-ready)
-│   │   ├── models.py            # Patient, Study, Series, Slice, DicomTagEntry
-│   │   ├── dicom_loader.py      # Classic + Philips Enhanced MR loader & private tags
-│   │   ├── geometry.py          # 3D LPS math, oblique orientation labels, scout lines
-│   │   ├── windowing.py         # W/L LUT, auto-windowing, clinical presets, colormaps
-│   │   ├── volume.py            # 3D Volume, orthogonal MPR + slabs, 3D raycaster
-│   │   ├── measurements.py      # Calibrated measurement & ROI engine, Undo/Redo, CSV/JSON
-│   │   └── sample_generator.py  # Built-in synthetic Philips Ingenia 3T MRI demo generator
-│   ├── ml/                      # Headless ML processing & detection engine (Web-ready)
-│   │   ├── base.py              # BaseMLProcessor, BaseMLDetector, MLPipelineRegistry
-│   │   ├── processors.py        # Bias-field, CLAHE, Denoise, Sharpen
-│   │   └── detectors.py         # Focal Hyperintensity Detector, Tissue Segmenter, ONNX Adapter
-│   └── ui/                      # PySide6 (Qt 6.10.x) VS Code-style desktop UI
-│       ├── main_window.py
-│       ├── viewport_2d.py
-│       ├── viewport_mpr.py
-│       ├── command_palette.py
-│       ├── theme.py
-│       ├── icons.py
-│       └── panels/              # ActivityBar, Explorer, Measurements, MPR3D, MLStudio, Tags
-└── tests/                       # Pytest unit + headless Qt6 GUI smoke tests
+├── source/                      # Application source code & test suite
+│   ├── neuroview/
+│   │   ├── app.py               # Crash-guarded Qt6 application entry point
+│   │   ├── core/                # Headless imaging engine (zero Qt imports — Web-ready)
+│   │   │   ├── models.py        # Patient, Study, Series, Slice, DicomTagEntry
+│   │   │   ├── dicom_loader.py  # Classic + Philips Enhanced MR loader & private tags
+│   │   │   ├── geometry.py      # 3D LPS math, oblique orientation labels, scout lines
+│   │   │   ├── windowing.py     # W/L LUT, auto-windowing, clinical presets, colormaps
+│   │   │   ├── volume.py        # 3D Volume, orthogonal MPR + slabs, 3D raycaster
+│   │   │   ├── measurements.py  # Calibrated measurement & ROI engine, Undo/Redo, CSV/JSON
+│   │   │   └── sample_generator.py # Built-in Philips Ingenia 3T MRI demo generator
+│   │   ├── ml/                  # Headless ML processing & detection engine (Web-ready)
+│   │   │   ├── base.py          # BaseMLProcessor, BaseMLDetector, MLPipelineRegistry
+│   │   │   ├── processors.py    # Bias-field, CLAHE, Denoise, Sharpen
+│   │   │   └── detectors.py     # Focal Hyperintensity Detector, Tissue Segmenter, ONNX Adapter
+│   │   └── ui/                  # PySide6 (Qt 6.10.x) VS Code-style desktop UI
+│   │       ├── main_window.py
+│   │       ├── viewport_2d.py
+│   │       ├── viewport_mpr.py
+│   │       ├── command_palette.py
+│   │       ├── theme.py
+│   │       ├── icons.py
+│   │       └── panels/          # ActivityBar, Explorer, Measurements, MPR3D, MLStudio, Tags
+│   └── tests/                   # Pytest unit + headless Qt6 GUI smoke tests
+├── build/                       # Packaging scripts & PyInstaller spec
+│   ├── build_windows.ps1        # Build wheel & standalone Windows .exe -> release/
+│   ├── build_linux.sh           # Build wheel & standalone Linux/macOS bundle -> release/
+│   ├── neuroview.spec           # PyInstaller specification
+│   └── README.md
+└── release/                     # Packaged release outputs (.whl, .tar.gz, NeuroViewDICOM/)
+    └── README.md
 ```
 
 ---
@@ -93,6 +101,15 @@ neuroview --demo
 
 # Or launch and open your own DICOM folder directly
 neuroview "C:\path\to\your\dicom_folder"
+```
+
+### Build & Package Release (`build/` → `release/`)
+```powershell
+# Windows (wheel + standalone NeuroViewDICOM.exe into release/)
+.\build\build_windows.ps1
+
+# Linux / macOS (wheel into release/)
+./build/build_linux.sh --wheel-only
 ```
 
 ### Optional ONNX Deep-Learning Support

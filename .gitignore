@@ -4,9 +4,17 @@ __pycache__/
 *$py.class
 *.egg-info/
 .eggs/
-build/
 dist/
 *.whl
+*.tar.gz
+
+# Build intermediates & generated release binaries (keep build scripts & READMEs tracked)
+build/work/
+build/dist/
+build/lib/
+build/bdist.*/
+release/*
+!release/README.md
 
 # Virtual environments
 .venv/
@@ -33,6 +41,6 @@ Thumbs.db
 # Sample / exported local data
 sample_data/
 *.dcm
-!tests/fixtures/*.dcm
+!source/tests/fixtures/*.dcm
 exports/
 screenshots/
