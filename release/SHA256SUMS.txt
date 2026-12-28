@@ -1,2 +1,2 @@
-09c864886b19ce820c844c9640265698ffb225226bbbdb536028270b60377809  neuroview_dicom-0.1.0-py3-none-any.whl
-9c74c1836897e859635d3b359c54353c66f39e3d5e9e95f1b1115df313bd3cba  neuroview_dicom-0.1.0.tar.gz
+cb2296d8136634cd7cfc4dc9340f5f8610af316c0d101ac7c316ab47e5d3745c  neuroview_dicom-0.2.0-py3-none-any.whl
+9dea5edfa2eccb299a5b284fd11e15a692293f6c1509edda5ae596ea4e5a8340  neuroview_dicom-0.2.0.tar.gz

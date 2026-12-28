@@ -7,6 +7,8 @@ NeuroViewDICOM on Linux/macOS) with zero external Python or Qt dependencies.
 
 from pathlib import Path
 
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+
 ROOT = Path(SPECPATH).resolve().parent
 ENTRY = ROOT / "source" / "neuroview" / "app.py"
 
@@ -19,13 +21,22 @@ hiddenimports = [
     "libjpeg",
     "openjpeg",
     "scipy.ndimage",
+    "docx",
+    "lxml.etree",
+    "lxml._elementpath",
+    *collect_submodules("reportlab"),
+]
+
+datas = [
+    *collect_data_files("docx"),
+    *collect_data_files("reportlab"),
 ]
 
 a = Analysis(
     [str(ENTRY)],
     pathex=[str(ROOT / "source")],
     binaries=[],
-    datas=[],
+    datas=datas,
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},

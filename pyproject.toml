@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "neuroview-dicom"
-version = "0.1.0"
+version = "0.2.0"
 description = "Modern VS Code-inspired Qt6 (PySide6) 2D/3D/MPR Medical DICOM Viewer with Philips MRI support and modular ML image processing & detection"
 readme = "README.md"
 license = {text = "MIT"}
