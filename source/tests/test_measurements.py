@@ -8,8 +8,8 @@ from pathlib import Path
 
 import numpy as np
 
-from neuroview.core.measurements import MeasurementKind, MeasurementStore
-from neuroview.core.models import SliceData
+from nuroview.core.measurements import MeasurementKind, MeasurementStore
+from nuroview.core.models import SliceData
 
 
 def _make_dummy_slice() -> SliceData:

@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Build single-file NeuroViewDICOM.exe (zero dependencies) and Python wheel into release/.
+    Build single-file nuroView.exe (zero dependencies) and Python wheel into release/.
 .PARAMETER WheelOnly
     Only build Python wheel/sdist packages (skip PyInstaller single-file executable).
 #>
@@ -25,13 +25,13 @@ try {
     python -m build --outdir "$ReleaseDir"
 
     if (-not $WheelOnly) {
-        Write-Host "[3/3] Building single-file NeuroViewDICOM.exe via PyInstaller into release/..." -ForegroundColor Cyan
+        Write-Host "[3/3] Building single-file nuroView.exe via PyInstaller into release/..." -ForegroundColor Cyan
         python -m pip install pyinstaller | Out-Null
         pyinstaller --noconfirm `
             --workpath "$WorkDir" `
             --distpath "$ReleaseDir" `
-            (Join-Path $PSScriptRoot "neuroview.spec")
-        Write-Host "Standalone single-file executable ready at: $ReleaseDir\NeuroViewDICOM.exe" -ForegroundColor Green
+            (Join-Path $PSScriptRoot "nuroview.spec")
+        Write-Host "Standalone single-file executable ready at: $ReleaseDir\nuroView.exe" -ForegroundColor Green
     } else {
         Write-Host "[3/3] Skipped PyInstaller (-WheelOnly)." -ForegroundColor Yellow
     }

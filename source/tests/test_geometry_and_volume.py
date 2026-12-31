@@ -7,16 +7,16 @@ from pathlib import Path
 
 import numpy as np
 
-from neuroview.core.dicom_loader import load_dicom_paths
-from neuroview.core.geometry import (
+from nuroview.core.dicom_loader import load_dicom_paths
+from nuroview.core.geometry import (
     compute_dfov_cm,
     compute_orientation_labels,
     compute_scout_line,
     patient_to_pixel,
     pixel_to_patient,
 )
-from neuroview.core.sample_generator import generate_sample_philips_study
-from neuroview.core.volume import VolumeRaycaster3D, build_volume_from_series
+from nuroview.core.sample_generator import generate_sample_philips_study
+from nuroview.core.volume import VolumeRaycaster3D, build_volume_from_series
 
 
 def test_oblique_orientation_labels_and_rotation() -> None:

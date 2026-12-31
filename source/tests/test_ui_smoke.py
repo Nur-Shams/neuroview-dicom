@@ -9,11 +9,11 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication
 
-from neuroview.core.measurements import MeasurementKind
-from neuroview.core.sample_generator import generate_sample_philips_study
-from neuroview.ui.main_window import MainWindow
-from neuroview.ui.panels.activity_bar import ActivityBar
-from neuroview.ui.viewport_2d import ViewerTool
+from nuroview.core.measurements import MeasurementKind
+from nuroview.core.sample_generator import generate_sample_philips_study
+from nuroview.ui.main_window import MainWindow
+from nuroview.ui.panels.activity_bar import ActivityBar
+from nuroview.ui.viewport_2d import ViewerTool
 
 
 def _get_app() -> QApplication:
@@ -30,6 +30,18 @@ def test_mainwindow_end_to_end_zero_crash(tmp_path: Path) -> None:
     win = MainWindow()
     win.show()
     app.processEvents()
+
+    # Verify nuroView branding, multi-size taskbar icon, and frameless unified title/menu bar
+    from PySide6.QtCore import Qt
+
+    assert "nuroView" in win.windowTitle()
+    assert not win.windowIcon().isNull()
+    assert bool(win.windowFlags() & Qt.WindowType.FramelessWindowHint)
+    assert win.menuWidget() is win.title_bar
+    assert win.title_bar.min_btn.isVisible()
+    assert win.title_bar.max_btn.isVisible()
+    assert win.title_bar.close_btn.isVisible()
+    assert win.title_bar.close_btn.x() > win.title_bar.menu_bar.x()
 
     # Default tool is Selection Cursor, toolbar has no Open/Demo/Command icons, icon size is +10% (20x20)
     assert win.active_viewport.active_tool == ViewerTool.SELECT

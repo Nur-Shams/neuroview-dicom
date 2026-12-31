@@ -1,4 +1,4 @@
-# NeuroView DICOM
+# nuroView
 
 Modern **VS Code–inspired Qt6 (`PySide6 6.10.x`)** 2D, 3D, and Multi-Planar Reconstruction (MPR) Medical DICOM Viewer with **Philips MRI support** and a modular **ML image processing & detection** architecture.
 
@@ -69,9 +69,9 @@ neuroview-dicom/
 ├── build/                       # Packaging scripts & PyInstaller spec
 │   ├── build_windows.ps1        # Build wheel & standalone Windows .exe -> release/
 │   ├── build_linux.sh           # Build wheel & standalone Linux/macOS bundle -> release/
-│   ├── neuroview.spec           # PyInstaller specification
+│   ├── nuroview.spec           # PyInstaller specification
 │   └── README.md
-└── release/                     # Packaged release outputs (.whl, .tar.gz, NeuroViewDICOM/)
+└── release/                     # Packaged release outputs (.whl, .tar.gz, nuroView/)
     └── README.md
 ```
 
@@ -97,15 +97,15 @@ python -m venv .venv
 pip install -e ".[dev]"
 
 # 4. Launch with the built-in Philips 3T MRI Demo Study
-neuroview --demo
+nuroview --demo
 
 # Or launch and open your own DICOM folder directly
-neuroview "C:\path\to\your\dicom_folder"
+nuroview "C:\path\to\your\dicom_folder"
 ```
 
 ### Build & Package Release (`build/` → `release/`)
 ```powershell
-# Windows (wheel + standalone NeuroViewDICOM.exe into release/)
+# Windows (wheel + standalone nuroView.exe into release/)
 .\build\build_windows.ps1
 
 # Linux / macOS (wheel into release/)

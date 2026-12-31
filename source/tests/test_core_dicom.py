@@ -10,8 +10,8 @@ from pydicom.dataset import Dataset, FileDataset, FileMetaDataset
 from pydicom.sequence import Sequence
 from pydicom.uid import EnhancedMRImageStorage, ExplicitVRLittleEndian, generate_uid
 
-from neuroview.core.dicom_loader import load_dicom_paths
-from neuroview.core.sample_generator import generate_sample_philips_study
+from nuroview.core.dicom_loader import load_dicom_paths
+from nuroview.core.sample_generator import generate_sample_philips_study
 
 
 def test_load_generated_philips_study(tmp_path: Path) -> None:

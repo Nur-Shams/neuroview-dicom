@@ -10,14 +10,14 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from neuroview.core.dicom_loader import decode_remaining_slices, load_dicom_headers
-from neuroview.core.measurements import (
+from nuroview.core.dicom_loader import decode_remaining_slices, load_dicom_headers
+from nuroview.core.measurements import (
     MeasurementKind,
     MeasurementStore,
     extract_roi_values,
     sample_line_profile,
 )
-from neuroview.core.report_generator import (
+from nuroview.core.report_generator import (
     ReportConfig,
     ReportFigure,
     SliceNoteStore,
@@ -25,7 +25,7 @@ from neuroview.core.report_generator import (
     generate_docx_report,
     generate_pdf_report,
 )
-from neuroview.core.sample_generator import generate_sample_philips_study
+from nuroview.core.sample_generator import generate_sample_philips_study
 
 
 def _dummy_png_bytes(size: int = 128) -> bytes:

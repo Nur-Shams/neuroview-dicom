@@ -1,6 +1,6 @@
 # Build Configuration (`build/`)
 
-This folder contains the packaging scripts and PyInstaller specification used to build **NeuroView DICOM** from `source/` and output distributable artifacts into `release/`.
+This folder contains the packaging scripts and PyInstaller specification used to build **nuroView** from `source/` and output distributable artifacts into `release/`.
 
 ## Windows (PowerShell)
 ```powershell

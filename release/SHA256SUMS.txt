@@ -1,2 +1,2 @@
-cb2296d8136634cd7cfc4dc9340f5f8610af316c0d101ac7c316ab47e5d3745c  neuroview_dicom-0.2.0-py3-none-any.whl
-9dea5edfa2eccb299a5b284fd11e15a692293f6c1509edda5ae596ea4e5a8340  neuroview_dicom-0.2.0.tar.gz
+dce150b686a1a224bcfea40442f38269d5668dfdf2f9865f0dbcc01f8cf21a59  nuroview-0.2.1-py3-none-any.whl
+4141343c7a13d1aa3a6b6579ae916abe3bb7d3b292b438cebd1b26d521520913  nuroview-0.2.1.tar.gz

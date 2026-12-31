@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0B1326"/>
+      <stop offset="55%" stop-color="#111F3B"/>
+      <stop offset="100%" stop-color="#1A1740"/>
+    </linearGradient>
+    <linearGradient id="ringGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#00F0FF"/>
+      <stop offset="50%" stop-color="#2979FF"/>
+      <stop offset="100%" stop-color="#A855F7"/>
+    </linearGradient>
+    <linearGradient id="brainL" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#22E5FF"/>
+      <stop offset="100%" stop-color="#3B82F6"/>
+    </linearGradient>
+    <linearGradient id="brainR" x1="100%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#C084FC"/>
+      <stop offset="100%" stop-color="#6366F1"/>
+    </linearGradient>
+    <radialGradient id="coreGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="40%" stop-color="#38F2FF"/>
+      <stop offset="100%" stop-color="#007ACC" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- App Badge Squircle -->
+  <rect x="10" y="10" width="236" height="236" rx="56" fill="url(#bgGrad)" stroke="url(#ringGrad)" stroke-width="8"/>
+
+  <!-- Subtle Scanner Aperture Ring -->
+  <circle cx="128" cy="128" r="88" fill="none" stroke="url(#ringGrad)" stroke-width="3.5" stroke-opacity="0.38" stroke-dasharray="14 8"/>
+
+  <!-- Stylized Axial MRI Left Hemisphere -->
+  <path d="M120 62
+           C92 62, 66 82, 62 110
+           C58 134, 66 158, 82 174
+           C94 186, 108 192, 120 192
+           C120 174, 120 80, 120 62 Z"
+        fill="url(#brainL)" fill-opacity="0.22" stroke="url(#brainL)" stroke-width="7.5" stroke-linejoin="round"/>
+  <!-- Left Cortical Sulci Arcs -->
+  <path d="M112 88 C94 90, 84 102, 86 116" fill="none" stroke="#67E8F9" stroke-width="5.5" stroke-linecap="round"/>
+  <path d="M112 164 C94 162, 84 150, 88 136" fill="none" stroke="#67E8F9" stroke-width="5.5" stroke-linecap="round"/>
+
+  <!-- Stylized Axial MRI Right Hemisphere -->
+  <path d="M136 62
+           C164 62, 190 82, 194 110
+           C198 134, 190 158, 174 174
+           C162 186, 148 192, 136 192
+           C136 174, 136 80, 136 62 Z"
+        fill="url(#brainR)" fill-opacity="0.22" stroke="url(#brainR)" stroke-width="7.5" stroke-linejoin="round"/>
+  <!-- Right Cortical Sulci Arcs -->
+  <path d="M144 88 C162 90, 172 102, 170 116" fill="none" stroke="#D8B4FE" stroke-width="5.5" stroke-linecap="round"/>
+  <path d="M144 164 C162 162, 172 150, 168 136" fill="none" stroke="#D8B4FE" stroke-width="5.5" stroke-linecap="round"/>
+
+  <!-- Diagnostic Precision Crosshair Ticks -->
+  <line x1="128" y1="30" x2="128" y2="52" stroke="#38BDF8" stroke-width="5.5" stroke-linecap="round"/>
+  <line x1="128" y1="204" x2="128" y2="226" stroke="#A855F7" stroke-width="5.5" stroke-linecap="round"/>
+  <line x1="30" y1="128" x2="52" y2="128" stroke="#38BDF8" stroke-width="5.5" stroke-linecap="round"/>
+  <line x1="204" y1="128" x2="226" y2="128" stroke="#A855F7" stroke-width="5.5" stroke-linecap="round"/>
+
+  <!-- Center AI Neural Focus Reticle -->
+  <circle cx="128" cy="128" r="24" fill="url(#coreGlow)"/>
+  <circle cx="128" cy="128" r="16" fill="#0B1326" stroke="#38F2FF" stroke-width="4.5"/>
+  <circle cx="128" cy="128" r="6.5" fill="#FFFFFF"/>
+</svg>

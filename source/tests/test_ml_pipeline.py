@@ -6,9 +6,9 @@ from pathlib import Path
 
 import numpy as np
 
-from neuroview.core.dicom_loader import load_dicom_paths
-from neuroview.core.sample_generator import generate_sample_philips_study
-from neuroview.ml import create_default_registry
+from nuroview.core.dicom_loader import load_dicom_paths
+from nuroview.core.sample_generator import generate_sample_philips_study
+from nuroview.ml import create_default_registry
 
 
 def test_ml_processors_and_detectors_on_philips_flair(tmp_path: Path) -> None:

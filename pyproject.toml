@@ -3,8 +3,8 @@ requires = ["setuptools>=68.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "neuroview-dicom"
-version = "0.2.0"
+name = "nuroView"
+version = "0.2.1"
 description = "Modern VS Code-inspired Qt6 (PySide6) 2D/3D/MPR Medical DICOM Viewer with Philips MRI support and modular ML image processing & detection"
 readme = "README.md"
 license = {text = "MIT"}
@@ -38,11 +38,14 @@ build = [
 ]
 
 [project.scripts]
-neuroview = "neuroview.app:main"
+nuroview = "nuroview.app:main"
 
 [tool.setuptools.packages.find]
 where = ["source"]
-include = ["neuroview*"]
+include = ["nuroview*"]
+
+[tool.setuptools.package-data]
+nuroview = ["assets/*.svg", "assets/*.png", "assets/*.ico"]
 
 [tool.pytest.ini_options]
 testpaths = ["source/tests"]
